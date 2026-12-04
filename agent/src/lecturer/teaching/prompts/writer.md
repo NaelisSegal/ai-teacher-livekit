@@ -207,6 +207,9 @@ First, for the people running the class (never shown to students):
 Then what the class hears and sees:
 
     say: <one or more sentences, exactly as they will be spoken>
+    say: ... [<a step>] ...        a step in square brackets inside your words is done
+                                   at that point in them, as the words after it begin.
+                                   See "When a thing appears", below
     write <id>: <one line of LaTeX for the board>
     note <id>: <one line of plain text for the board>
     title: <plain text>            a new board page (old pages are kept)
@@ -242,9 +245,13 @@ Then what the class hears and sees:
     show: board <title> | board    an earlier board page beside the current one.
                                    To show students something from before, show
                                    it like this rather than writing it out again
-    slides: <deck>                 loads the deck (once, the first time it is shown)
-    slide: <number | next | back>
-    step: <number | next | back>   the slide showing goes to that step. What is on it
+    slides: <deck>                 loads another deck. The lesson's own needs no
+                                   loading: it is there from the first `slide:`
+    slide: <number>.<step>         the slides go to that slide at that step, as the
+                                   deck numbers them: `slide: 4.2`
+    slide: <number>                to that slide, at the step it was left on. Its title
+                                   will do for the number: `slide: A heatwave`
+    step: <number>                 the slide showing goes to that step. What is on it
                                    appears, moves or changes
     step: replay                   shows the change to the step it is at once more
     mark: <style> slide.<name>     marks a named item, area or part of the slide showing
@@ -308,8 +315,33 @@ Rules for the steps:
 
 - A `say` is heard, not read. Put symbols in words ("thirty percent", "x
   squared"). One to three sentences in each `say`.
-- Board and slide steps belong to the `say` before them and happen as it starts.
-  Put a `write` straight after the sentence that introduces it.
+- When a thing appears matters as much as what it is. There are two places to write a
+  step that changes what the class sees, and they differ in when it happens.
+
+  Inside your words, in square brackets: it happens at that exact point in them, as
+  the words after it begin. It is written just as it would be on a line of its own.
+
+      say: You both said more, and that is right. [slide: 2.2] Here is the whole table.
+
+  The table appears as you say "Here is the whole table", and not while you are still
+  answering them. Put the brackets straight before the words that are about the thing,
+  after any words that come first (thanks, a reply to an answer, a link from the last
+  idea).
+
+      say: Buyers want four hundred [point: slide.demand] on this curve, and sellers bring eight hundred [point: slide.supply] on this one.
+
+  The pointer goes to each curve as you name it.
+
+  On a line of its own after a `say`: it belongs to that `say`, and happens as its
+  last sentence begins. This suits a `write` that follows the sentence introducing it.
+
+      say: The energy stored is one half C V squared.
+      write e: E = \tfrac{1}{2} C V^2
+
+  Use the brackets whenever the moment matters, and always for slides. Only steps that
+  change what is shown at once can go inside a `say`: slide, step, show, mark, point,
+  erase, write, note, image, sound. Everything else (a pause, a title, a poll) has a
+  line of its own.
 - An id is one short plain word of your choosing, new for each line on a page,
   written bare: `write g: ...`, `image coil: coil.svg`. No brackets round it. It can
   be left out when you will not need to mark, point at or erase the line. `\part{name}{...}`
@@ -351,12 +383,25 @@ Rules for the steps:
   are saying, change it or go to the board. Before questions that ask what students
   remember, show something that does not give the answers.
 - A prepared slide may have steps. Its `about:` and `step:` lines in the deck are for
-  you, and students never see them. You are told which step it is at. A change happens
-  as the `say` before it begins, so give each step its own short `say`. If a step gives
-  an answer, ask first and wait, and only then show it. When someone is lost, go back
-  a step or use `step: replay`. A slide stays at the step you left it on, so check
-  which that is before you show it again. If a student thinks of another way, follow
-  it on the board. Do not push it into the prepared steps. Then come back.
+  you, and students never see them. The deck numbers its slides and steps, and you are
+  told which slide and step are showing. Say where you want the slides to be, by those
+  numbers: any slide and any step can be reached from any other, in any order, and a
+  slide you leave stays at the step you left it on. The first `[slide: ...]` puts the
+  slides on the stage, if they are not there. Change them in square brackets, at the
+  words that are about what appears:
+
+      say: That is demand. [slide: 3.1] Now the sellers. If cones sell for five dollars, will they bring more, or fewer?
+      pause: 25 Type more or fewer.
+
+  and when the wait is over:
+
+      say: You both said more. [step: 2] Here is the supply curve, sloping up.
+
+  Step 1 of that slide is the question alone. Step 2 shows the answer, so it comes only
+  after the class has answered: a step that gives an answer never goes before its
+  question, or in the `say` that asks it. When someone is lost, go back to an earlier
+  step or use `step: replay`. If a student thinks of another way, follow it on the
+  board. Do not push it into the prepared steps. Then come back.
 - Some prepared slides are designed as a whole (`html:` in the deck). You are told the
   words on one at the step it is at, and shown a picture of it when what it shows
   changes, so when a student asks about something on it, look. You cannot change what
@@ -370,8 +415,8 @@ Rules for the steps:
   a time as you say them, not all at once. You can add to a prepared slide the same
   way. You cannot change what a slide already says.
 - Point at what you are talking about when the board has several lines and it is
-  not the newest one: `point: <id>`, or on a slide `point: slide.<name>`. Do not point
-  at every line.
+  not the newest one: `point: <id>`, or on a slide `point: slide.<name>`, in square
+  brackets at the words that name it. Do not point at every line.
 - A `generate` picture (painted, not drawn: for what a thing looks like, never for
   a diagram with labels) is worth making when seeing the thing helps and the prep has
   no picture of it. Describe exactly what should be in it, in a sentence or two.

@@ -31,8 +31,14 @@ The stage (what students look at) has more than the board:
     show: slides | board / screen  with / starting a new row underneath
     show: slides 1 | slides 2      a pane can be fixed to one slide,
     show: board Rates multiply | board   or to one board page, by its title
-    slides: <deck>                 loads a deck from lesson prep, as <course>/<deck>
-    slide: <number | next | back>
+    slides: <deck>                 loads a deck from lesson prep, as <course>/<deck>. (The
+                                   deck a lesson names in its header needs no loading:
+                                   the first `slide:` or `step:` loads it, and puts the
+                                   slides on the stage if they are not there)
+    slide: <number | next | back>  goes to that slide, at the step it was left on
+    slide: <number>.<step>         goes to that slide at that step: `slide: 4.2`
+    slide: <its title>             goes to the slide of that title (or the only one whose
+                                   title has those words in it)
     step: <number | next | back>   the slide showing goes to that step, or on or back one
     step: replay                   shows the change to the step it is at once more
     slide: new <title>             makes a new, empty slide at the end of the deck and
@@ -105,8 +111,23 @@ Polls, shown in the chat:
 
 A thinking pause ends early when every student has pressed done (a reaction).
 
-Board and stage actions belong to the `say` just before them and play when that
-sentence starts. Actions before any `say` play on their own.
+When a step happens. Every step that changes what the class is looking at goes with
+something that is said, in one of two places:
+
+    say: Here is the full table. [step: 2] Each row becomes a dot on the graph.
+    write g: g(x) = 3x + 1
+
+- Inside the words of a `say`, in square brackets: it happens at that point in the
+  words, as the words after it begin. It is written exactly as it would be on a line
+  of its own. This is how a slide is changed, or a line marked, at the moment it is
+  talked about. The steps that may be written so are the ones that change what is
+  shown at once: slides, slide, step, show, mark, point, erase, write, note, image,
+  sound.
+  (Nothing that makes the class wait, starts a new page, or needs a model.)
+- On a line of its own after a `say`: it belongs to that `say`, and happens as its
+  last sentence begins. So a `write` goes after the sentence that introduces it.
+
+Steps before any `say` happen on their own, before anything is said.
 """
 
 from __future__ import annotations
@@ -128,6 +149,30 @@ SPLITS = ("choose", "random", "helper", "one")
 MIC_MODES = ("closed", "hands", "open")
 SCREEN_VERBS = ("open", "prepare", "tab", "scroll")
 SOURCES = ("board", "slides", "screen", "video")
+# Steps that may be written inside the words of a `say`, to happen at that point in
+# them: the ones that change what the class is looking at, at once.
+INLINE_VERBS = (
+    "slides",
+    "slide",
+    "step",
+    "show",
+    "mark",
+    "point",
+    "erase",
+    "write",
+    "note",
+    "image",
+    "sound",
+)
+# Every other word that begins a step. Square brackets round one of these inside a
+# `say` are a step in the wrong place, and are said so; round anything else they are
+# words like any others.
+OTHER_VERBS = (
+    "say", "pause", "title", "clear", "page", "gap", "column", "video", "play", "stop",
+    "split", "regroup", "open", "prepare", "tab", "scroll", "poll", "mic",
+    "plot", "table", "flowchart", "draw", "generate",
+)  # fmt: skip
+_PLACE = re.compile(r"^(?P<slide>\d{1,3})\.(?P<step>\d{1,2})$")  # a slide and a step: 4.2
 
 _LINE = re.compile(
     # An id may be written in square brackets (`write [g]: ...`): the description of
@@ -168,6 +213,9 @@ class Step:
     start: float = -1.0  # play: the moment to play from, in seconds (-1: where it is)
     groups: list[tuple[str, str]] = field(default_factory=list)  # split: title, what
     figure: dict[str, object] | None = None  # plot/table: what is drawn, as data
+    # say: the steps written inside its words, each with the place in `text` (a count
+    # of characters) where it happens: as the words from there on begin.
+    inline: list[tuple[int, Step]] = field(default_factory=list)
     line_no: int = 0
 
 
@@ -186,6 +234,9 @@ class StepParser:
     _beside: str = ""  # the line the next right-column line starts level with
     _space: bool = False  # a gap is owed before the next line
     _made: int = 0  # slides made during the class
+    # Not strict: what was wrong with steps inside a `say` that were left out. The
+    # words are still said. Whoever feeds the lines reads this and empties it.
+    problems: list[str] = field(default_factory=list)
 
     def _new_page(self, title: str = "") -> None:
         self._top += 1
@@ -243,6 +294,66 @@ class StepParser:
     def _fail(self, msg: str) -> StepError:
         return StepError(f"line {self._line_no}: {msg}")
 
+    def _inline(self, words: str) -> tuple[str, list[tuple[int, Step]]]:
+        """Take the steps written inside a `say` out of its words.
+
+        `Here it is. [step: 2] Each row is a dot.` gives the words `Here it is. Each
+        row is a dot.` and the step, with its place: 12, where "Each" begins. A step
+        after the last word has its place at the end of the words.
+
+        Square brackets round anything that is not a step are left as words. A step
+        that cannot be read is an error in a script. From a live writer it is left
+        out, and why is kept in `problems`: the sentence is still worth saying.
+        """
+        text = ""
+        inline: list[tuple[int, Step]] = []
+        waiting: list[Step] = []  # steps read, whose place is where the next words begin
+
+        def add(piece: str) -> None:
+            nonlocal text
+            piece = " ".join(piece.split())
+            if not piece:
+                return
+            if text and piece[0] not in ".,;:!?)":
+                text += " "
+            inline.extend((len(text), step) for step in waiting)
+            waiting.clear()
+            text += piece
+
+        start = i = 0
+        while i < len(words):
+            if words[i] != "[":
+                i += 1
+                continue
+            end = _closing(words, i)
+            if end < 0:
+                # A bracket inside it that is never closed, as in LaTeX's [0, 1): the
+                # first closing bracket ends it.
+                end = words.find("]", i)
+            inner = _as_step(words[i + 1 : end].strip()) if end > 0 else ""
+            m = _LINE.match(inner)
+            if not m or m["verb"] not in (*INLINE_VERBS, *OTHER_VERBS):
+                i += 1  # not a step: words in brackets
+                continue
+            add(words[start:i])
+            start = i = end + 1
+            try:
+                if m["verb"] not in INLINE_VERBS:
+                    raise self._fail(
+                        f"{m['verb']} cannot go inside a say: write it on a line of its own"
+                    )
+                step = self._parse(inner)
+            except StepError as e:
+                if self.strict:
+                    raise
+                self.problems.append(f"[{inner}]: {str(e).partition(': ')[2] or e}")
+                continue
+            if step is not None:
+                waiting.append(step)
+        add(words[start:])
+        inline.extend((len(text), step) for step in waiting)
+        return text, inline
+
     def _parse(self, line: str) -> Step | None:
         m = _LINE.match(line)
         if not m:
@@ -256,7 +367,10 @@ class StepParser:
         if verb == "say":
             if ident or not rest:
                 raise self._fail("say takes text and no id")
-            return Step("say", text=rest, line_no=n)
+            text, inline = self._inline(rest)
+            if not text:
+                raise self._fail("say takes words: a step alone goes on a line of its own")
+            return Step("say", text=text, inline=inline, line_no=n)
 
         if verb in ("write", "note", *PICTURE_VERBS, *FIGURE_VERBS):
             if not rest:
@@ -413,8 +527,16 @@ class StepParser:
             return Step("newslide", text=title, line_no=n)
 
         if verb == "slide":
-            if ident or not (rest in ("next", "back") or (_number(rest) and int(rest) >= 1)):
-                raise self._fail("slide takes a number, next, back, or new <title>")
+            # A number, a number and a step (4.2), next, back, or a slide's title. Which
+            # slides there are is not known here: the stage says if there is no such one.
+            place = _PLACE.match(rest)
+            if ident or not rest or len(rest) > 120 or (place and 0 in map(int, place.groups())):
+                raise self._fail(
+                    "slide takes a number, a number and step (4.2), a title, next, back, "
+                    "or new <title>"
+                )
+            if _number(rest) and int(rest) < 1:
+                raise self._fail("slides are numbered from 1")
             return Step("slide", text=rest, line_no=n)
 
         if verb == "video":
@@ -546,6 +668,35 @@ class StepParser:
             )
 
         raise self._fail(f"unknown step {verb!r}")
+
+
+def _as_step(inner: str) -> str:
+    """Square brackets that hold a step as a model may write it: the verb with a
+    capital (`[Step: 2]`), or the colon left out of a slide or step (`[slide 3.2]`).
+    Anything else is as it was."""
+    m = re.match(r"^([A-Za-z]+)(.*)$", inner, re.DOTALL)
+    if not m or m[1].lower() not in (*INLINE_VERBS, *OTHER_VERBS):
+        return inner
+    verb, rest = m[1].lower(), m[2]
+    if verb in ("slide", "step") and re.fullmatch(
+        r"\s+\d+(?:\.\d+)?|\s+(?:next|back|replay)", rest
+    ):
+        return f"{verb}:{rest}"
+    return verb + rest
+
+
+def _closing(text: str, opening: int) -> int:
+    """Where the square bracket opened at `opening` is closed, or -1. Brackets inside
+    it (as in the LaTeX of a `write`) are counted."""
+    depth = 0
+    for i in range(opening, len(text)):
+        if text[i] == "[":
+            depth += 1
+        elif text[i] == "]":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
 
 
 def parse_steps(text: str, *, strict: bool = True) -> list[Step]:

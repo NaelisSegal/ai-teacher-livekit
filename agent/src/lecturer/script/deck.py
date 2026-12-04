@@ -29,7 +29,7 @@ Lines in a slide:
     about: <text>   for the teacher only: what the slide is for, and how to use it well
     step: <text>    for the teacher only: what students see at this step
 
-Steps. A slide can be shown a step at a time (`step: next` in a script). What comes
+Steps. A slide can be shown a step at a time (`[step: 2]` inside a `say`). What comes
 before the first `step:` is there from the start, and what comes after a `step:` line
 appears at that step. Its place is kept from the start, so nothing else moves. (A
 `step:` line before anything else says what is there from the start.)
@@ -244,6 +244,30 @@ def slide_parts(file: str) -> list[str]:
     reader.feed(text)
     reader.close()
     return list(reader.names)
+
+
+def numbered(text: str) -> str:
+    """A deck as it is written, with its slides and steps numbered, for the teacher to
+    read: `slide 5: Who was Mozi?`, `step 2: The answer above the question`. The
+    teacher goes to slides and steps by number, and should not have to count lines to
+    find one."""
+    out, slide, step, shown = [], 0, 0, False
+    for line in text.splitlines():
+        bare = line.strip()
+        if bare.startswith("slide:"):
+            slide, step, shown = slide + 1, 0, False
+            line = f"slide {slide}:{bare[6:]}"
+        elif bare.startswith("step:"):
+            if step == 0 and shown:
+                # What comes before the first step is its step 1, as `read_deck` has it.
+                out.append(f"step 1: {START}")
+                step = 1
+            step += 1
+            line = f"step {step}:{bare[5:]}"
+        elif step == 0 and (bare[:1] in KINDS or bare.startswith(("image:", "video:"))):
+            shown = True
+        out.append(line)
+    return "\n".join(out)
 
 
 @lru_cache(maxsize=32)

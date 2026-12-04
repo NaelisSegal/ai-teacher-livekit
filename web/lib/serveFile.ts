@@ -34,6 +34,15 @@ export const SOUNDS: Record<string, string> = {
   '.wav': 'audio/wav',
 };
 
+/** Fonts a designed slide carries with its lesson. A slide's frame has no origin of
+ *  its own, so a font is sent with a header that lets any page load it. */
+export const FONTS: Record<string, string> = {
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+};
+
 const notFound = () => new Response('Not found', { status: 404 });
 
 /** The parts of an address as plain names: no dot at the start, so no "..", and no
@@ -60,6 +69,7 @@ export async function serveFile(request: Request, file: string, type: string): P
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     'Cache-Control': 'public, max-age=300',
     'Accept-Ranges': 'bytes',
+    ...(type.startsWith('font/') ? { 'Access-Control-Allow-Origin': '*' } : {}),
   };
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') ?? '');
   let start = 0;

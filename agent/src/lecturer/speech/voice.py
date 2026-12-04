@@ -16,9 +16,11 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from livekit import rtc
 from livekit.agents import tts
+from livekit.agents.types import USERDATA_TIMED_TRANSCRIPT
 
 logger = logging.getLogger("lecturer.voice")
 
@@ -30,6 +32,11 @@ class Clip:
     first_audio_at: float | None = None
     duration_ms: float = 0.0
     error: BaseException | None = None
+    # Where each word begins, when the voice says so (some LiveKit voices give word
+    # timings, many do not): how many characters of the text come before the word, and
+    # its moment in the audio, in ms. Filled in as the audio arrives.
+    words: list[tuple[int, float]] = field(default_factory=list)
+    _matched: int = 0  # how far into the text the timed words have been found
     _frames: asyncio.Queue[rtc.AudioFrame | None] = field(default_factory=asyncio.Queue)
     _done: asyncio.Event = field(default_factory=asyncio.Event)
     _task: asyncio.Task[None] | None = None
@@ -49,6 +56,27 @@ class Clip:
     def cancel(self) -> None:
         if self._task and not self._task.done():
             self._task.cancel()
+
+    def timed(self, word: str, start: object) -> None:
+        """The voice says when a word begins (seconds into the audio). Words are
+        matched to the text in order, loosely: a voice may give them without their
+        punctuation, or split differently from how they were written."""
+        bare = word.strip().strip(".,;:!?\"'()").casefold()
+        if not bare or not isinstance(start, int | float):
+            return
+        found = self.text.casefold().find(bare, self._matched)
+        if found < 0:
+            return
+        self.words.append((found, float(start) * 1000))
+        self._matched = found + len(bare)
+
+    def at_ms(self, chars: int) -> float | None:
+        """The moment in the audio when the words after the first `chars` characters
+        of the text begin, if the voice has said. None if it has not (yet)."""
+        for found, ms in self.words:
+            if found >= chars:
+                return ms
+        return None
 
 
 @dataclass
@@ -78,14 +106,28 @@ class Voice:
         clip._task = asyncio.create_task(self._synthesize(clip))
         return clip
 
+    def _audio(self, text: str) -> Any:
+        """The voice's audio for a sentence. A voice that gives the time of each word
+        gives it only when it is streamed to, so such a voice is streamed to, with the
+        whole sentence at once; any other is asked for the sentence in one go."""
+        caps = self._tts.capabilities
+        if caps.streaming and caps.aligned_transcript:
+            stream = self._tts.stream()
+            stream.push_text(text)
+            stream.end_input()
+            return stream
+        return self._tts.synthesize(text)
+
     async def _synthesize(self, clip: Clip) -> None:
         try:
-            async with contextlib.aclosing(self._tts.synthesize(clip.text)) as stream:
+            async with self._audio(clip.text) as stream:
                 async for audio in stream:
                     frame = audio.frame
                     if clip.first_audio_at is None:
                         clip.first_audio_at = time.perf_counter()
                     clip.duration_ms += frame.duration * 1000
+                    for word in frame.userdata.get(USERDATA_TIMED_TRANSCRIPT) or ():
+                        clip.timed(str(word), getattr(word, "start_time", None))
                     clip._frames.put_nowait(frame)
         except asyncio.CancelledError:
             raise

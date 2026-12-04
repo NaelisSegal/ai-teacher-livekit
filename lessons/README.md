@@ -38,7 +38,23 @@ the script. A lesson with no script names it in its notes' header:
 
     slides: <course>/<deck>
 
+A slide is changed at the words that are about it. In a script, and in what the live
+teacher writes, a step in square brackets inside a `say` happens at that point in the
+words:
+
+    say: You both said more. [slide: 2.2] Here is the whole table.
+    say: Buyers want four hundred [point: slide.demand] here.
+
+`slide: 2.2` is slide 2 at its step 2; `slide: 2` is slide 2 at the step it was left
+on, and a slide's title will do for its number. With a voice that gives the time of
+each word, the change comes on the word; with any other, its moment is worked out
+from how far through the sentence it is. (`agent/src/lecturer/script/steps.py` has the
+whole format.)
+
 ### Designed slides
+
+What makes a good slide for a live teacher, and how slides should look, is in
+`SLIDES.md`. How to make a deck and check it: `.claude/skills/make-slides/SKILL.md`.
 
 A slide can be designed as a whole, as an HTML file beside the deck:
 
@@ -74,9 +90,12 @@ late, or by looking back.
 
 - A slide fills its space. It must be easy to read at 1280 x 720 and at 640 x 720 (beside
   the board), so use sizes that change with the space, or
-  `@media (max-aspect-ratio: 1/1)`.
+  `@media (max-aspect-ratio: 1/1)`. `SLIDES.md` says what makes a slide work in a class,
+  and how big its text must be.
 - Scripts do not run, and nothing is fetched from the web. Pictures are put in the file
   (`data:`), or are in the lessons folders: `<img src="/lesson-files/<course>/<file>">`.
+  So are fonts (.woff2, .woff, .ttf, .otf), loaded with `@font-face` from
+  `/lesson-files/<course>/<file>`. Inter is there for every slide without that.
 - Nothing may flash. Students whose device asks for less movement are shown each step
   without it.
 - Name the parts the teacher may want to talk about with `data-part="<name>"`
@@ -101,7 +120,8 @@ late, or by looking back.
 with no class and no model, open `/slides/<course>/<deck>` in development. The
 development front page has a link to each one.
 
-To keep lessons somewhere else, set `CH_LESSONS_DIR` for both the lecturer and the web
+To keep lessons somewhere else, set `CH_LESSONS_DIR` (one folder, or several separated by
+`:`, `;` on Windows, searched in order) for both the lecturer and the web
 app.
 
 The short test lessons that the checks use are in `dev/checks/lessons/`.

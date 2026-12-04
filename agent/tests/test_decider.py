@@ -9,8 +9,14 @@ from fakes import PretendVoice
 from lecturer.room.board import Board
 from lecturer.room.stage import Stage
 from lecturer.script.steps import parse_steps
-from lecturer.speech.decider import Utterance, VoiceDecider, utterances_from_steps
-from lecturer.speech.voice import SilentVoice
+from lecturer.speech.decider import (
+    CUE_LEAD_MS,
+    Utterance,
+    VoiceDecider,
+    cue_ms,
+    utterances_from_steps,
+)
+from lecturer.speech.voice import Clip, SilentVoice
 
 
 @dataclass
@@ -237,3 +243,151 @@ async def test_the_calculator_is_offered_only_where_the_lesson_asks():
     await run(decider)
     plans = [(e["segment"], e["calculator"]) for e in events.sent if e["type"] == "plan"]
     assert plans == [("sums", True), ("essay", False)]
+
+
+# -- steps inside a sentence ----------------------------------------------------------------
+
+MARKED = "title: T\nwrite a: x = 1\nsay: This line is talked about for a while and [mark: box a] marked here."
+
+
+def test_steps_inside_a_say_go_to_the_sentence_their_place_is_in() -> None:
+    steps = parse_steps(
+        "title: T\nwrite a: x\nsay: [mark: box a] First sentence here. Second "
+        "[mark: clear] sentence here. [erase: a]"
+    )
+    first, second = (u for u in utterances_from_steps(steps, "seg") if u.text)
+    # At the very start of a sentence: with the sentence, as a step on a line after it is.
+    assert [s.verb for s in first.board] == ["mark"] and not first.cues
+    assert [(c.at, [s.verb for s in c.steps]) for c in second.cues] == [
+        (len("Second "), ["mark"]),
+        (len("Second sentence here."), ["erase"]),
+    ]
+
+
+async def test_a_step_inside_a_sentence_is_done_part_way_through_it() -> None:
+    voice, events = PretendVoice(0.6), FakeEvents()
+    decider = VoiceDecider(voice, events, gap_ms=0)  # type: ignore[arg-type]
+    decider.enqueue(*utterances_from_steps(parse_steps(MARKED), "seg"))
+    times: dict[str, float] = {}
+    emit = events.emit
+
+    async def timed(*sent: dict[str, Any]) -> None:
+        for ev in sent:
+            times.setdefault(ev["type"], asyncio.get_running_loop().time())
+        await emit(*sent)
+
+    events.emit = timed  # type: ignore[method-assign]
+    await run(decider)
+    assert events.kinds()[-3:] == ["say", "board.mark", "heard"]
+    # Not as the sentence began (and, by the order above, not left to its end).
+    assert times["board.mark"] - times["say"] > 0.1
+
+
+async def test_a_sentence_cut_off_does_its_remaining_steps_when_it_is_said_again() -> None:
+    voice, events = PretendVoice(1.2), FakeEvents()  # long, so the hold is well before the mark
+    decider = VoiceDecider(voice, events, gap_ms=0)  # type: ignore[arg-type]
+    decider.enqueue(*utterances_from_steps(parse_steps(MARKED), "seg"))
+
+    async def during() -> None:
+        while "say" not in events.kinds():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)  # into the sentence, before the place of the mark
+        decider.hold("empty room")
+        await asyncio.sleep(0.05)
+        assert "board.mark" not in events.kinds()  # left for when it is said again
+        decider.resume("empty room")
+
+    await run(decider, during)
+    assert events.kinds()[-5:] == ["say", "cut", "say", "board.mark", "heard"]
+
+
+def test_a_voice_that_times_its_words_places_a_step_on_its_word() -> None:
+    clip = Clip("Here is the full table, row by row.")
+    timings = [("Here", 0.0), ("is", 0.2), ("the", 0.3), ("full", 0.4), ("table,", 0.7)]
+    for word, start in [*timings, ("row", 1.2), ("by", 1.4), ("row.", 1.5)]:
+        clip.timed(word, start)
+    assert clip.at_ms(clip.text.index("row by")) == 1200
+    assert clip.at_ms(len(clip.text)) is None  # after the last word: when the audio ends
+    assert cue_ms(clip, clip.text, clip.text.index("full")) == 400 - CUE_LEAD_MS
+
+
+def test_without_word_timings_a_step_is_placed_by_how_far_through_the_words_it_is() -> None:
+    clip = SilentVoice().prepare("Ten words would take about four seconds to say aloud here.")
+    half = cue_ms(clip, clip.text, len(clip.text) // 2)
+    assert abs(half - (clip.duration_ms / 2 - CUE_LEAD_MS)) < 40
+
+
+async def test_the_lesson_s_deck_is_loaded_and_shown_when_a_slide_is_first_asked_for(
+    monkeypatch: Any,
+) -> None:
+    from pathlib import Path
+
+    lessons = Path(__file__).resolve().parents[2] / "dev" / "checks" / "lessons"
+    monkeypatch.setenv("CH_LESSONS_DIR", str(lessons))
+    decider, _, events = make("say: Now look at this one. [slide: 1.2] Here it is on the slide.")
+    decider.deck = "test/steps"
+    await run(decider)
+    seen = [kind for kind in events.kinds() if kind != "sound.play"]
+    # Nobody wrote `slides:` or `show:`. Asking for a slide is asking for it to be seen.
+    assert seen == [
+        "say",
+        "heard",
+        "say",
+        "slides.load",
+        "stage.show",
+        "slides.go",
+        "slides.step",
+        "heard",
+    ]
+
+
+async def test_a_voice_that_streams_word_timings_gives_them_to_the_clip() -> None:
+    """The way a voice such as Cartesia's or ElevenLabs' gives the time of each word:
+    only on its streaming path, through LiveKit's own emitter."""
+    from types import SimpleNamespace
+
+    from livekit.agents import APIConnectOptions, tts
+    from livekit.agents.types import TimedString
+
+    from lecturer.speech.voice import Voice
+
+    rate, words = 16000, ["Here", "is", "the", "full", "table."]
+
+    class Stream(tts.SynthesizeStream):
+        async def _run(self, emitter: tts.AudioEmitter) -> None:
+            emitter.initialize(
+                request_id="r", sample_rate=rate, num_channels=1, mime_type="audio/pcm", stream=True
+            )
+            emitter.start_segment(segment_id="s")
+            async for _ in self._input_ch:
+                pass
+            for n, word in enumerate(words):
+                emitter.push_timed_transcript(TimedString(f"{word} ", start_time=n * 0.25))
+                emitter.push(b"\0\0" * (rate // 4))  # a quarter of a second
+            emitter.end_segment()
+
+    class TimedVoice(tts.TTS):
+        def __init__(self) -> None:
+            caps = tts.TTSCapabilities(streaming=True, aligned_transcript=True)
+            super().__init__(capabilities=caps, sample_rate=rate, num_channels=1)
+
+        def synthesize(self, text: str, *, conn_options: Any = None) -> Any:
+            raise AssertionError("a voice with word timings is streamed to")
+
+        def stream(self, *, conn_options: Any = None) -> Stream:
+            return Stream(tts=self, conn_options=conn_options or APIConnectOptions())
+
+    voice = SimpleNamespace(_tts=TimedVoice())
+    voice._audio = Voice._audio.__get__(voice)
+    clip = Clip(" ".join(words))
+    await asyncio.wait_for(Voice._synthesize(voice, clip), 5)  # type: ignore[arg-type]
+    assert clip.error is None and abs(clip.duration_ms - 1250) < 30
+    assert clip.at_ms(clip.text.index("full")) == 750
+
+
+def test_a_step_on_a_line_after_a_say_comes_after_the_steps_inside_its_words() -> None:
+    steps = parse_steps("title: T\nsay: Good. [write a: x = 1] Now the rule.\nerase: a")
+    (said,) = (u for u in utterances_from_steps(steps, "seg") if u.text)
+    # Written in that order, done in that order: the line is not erased before it is there.
+    assert not said.board
+    assert [[s.verb for s in cue.steps] for cue in said.cues] == [["write", "erase"]]

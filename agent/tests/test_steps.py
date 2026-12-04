@@ -4,7 +4,7 @@ import pytest
 
 from lecturer.room.board import Board, board_events
 from lecturer.script.lesson import load_segment
-from lecturer.script.steps import StepError, parse_steps
+from lecturer.script.steps import StepError, StepParser, parse_steps
 from lecturer.speech.decider import utterances_from_steps
 
 
@@ -348,3 +348,80 @@ def test_the_lesson_check_passes_the_example_and_names_what_is_wrong(tmp_path, m
     problems = [t for kind, t in check("x/bad") if kind == "problem"]
     assert any("no x/nope.deck" in t for t in problems)
     assert any("missing.png is not there" in t for t in problems)
+
+
+# -- steps inside the words of a say ------------------------------------------------------
+
+
+def test_a_step_inside_a_say_keeps_its_place_in_the_words() -> None:
+    (say,) = parse_steps(
+        "say: Both of you said more. [slide: 2.2] Here is the table, [step: 3] and its "
+        "dots. [mark: clear]"
+    )
+    assert say.text == "Both of you said more. Here is the table, and its dots."
+    places = [(say.text[at : at + 4], inner.verb, inner.text) for at, inner in say.inline]
+    assert places == [("Here", "slide", "2.2"), ("and ", "step", "3"), ("", "mark", "")]
+
+
+def test_square_brackets_that_hold_no_step_are_words() -> None:
+    (say,) = parse_steps("say: The interval [0, 1] is closed [sic].")
+    assert say.text == "The interval [0, 1] is closed [sic]." and not say.inline
+
+
+def test_a_write_inside_a_say_may_have_brackets_of_its_own() -> None:
+    (say,) = parse_steps(r"say: The cube root [write r: \sqrt[3]{x}] is written so.")
+    ((at, inner),) = say.inline
+    assert (inner.verb, inner.id, inner.text) == ("write", "r", r"\sqrt[3]{x}")
+    assert say.text[at:] == "is written so."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "say: Wait here. [pause: 20 think] Then go on.",  # it would make the class wait
+        "say: A new page [title: Next] now.",
+        "say: [step: 2]",  # no words: it belongs on a line of its own
+        "say: Look at [mark: box nothing] this.",  # nothing of that name on the board
+    ],
+)
+def test_what_cannot_go_inside_a_say_is_refused(line: str) -> None:
+    with pytest.raises(StepError):
+        parse_steps(line)
+
+
+def test_a_live_writer_keeps_its_words_when_a_step_inside_them_is_wrong() -> None:
+    parser = StepParser(strict=False)
+    say = parser.feed("say: Look [mark: box nothing] here, and [step: 2] there.")
+    assert say is not None and say.text == "Look here, and there."
+    assert [inner.verb for _, inner in say.inline] == ["step"]
+    assert parser.problems == ["[mark: box nothing]: mark: nothing called 'nothing' on the board"]
+
+
+@pytest.mark.parametrize("text", ["3", "3.2", "next", "back", "The Warring States"])
+def test_a_slide_is_named_by_number_by_place_or_by_title(text: str) -> None:
+    (step,) = parse_steps(f"slide: {text}")
+    assert (step.verb, step.text) == ("slide", text)
+
+
+@pytest.mark.parametrize("text", ["0", "4.0", "0.2"])
+def test_slides_and_their_steps_are_numbered_from_one(text: str) -> None:
+    with pytest.raises(StepError):
+        parse_steps(f"slide: {text}")
+
+
+@pytest.mark.parametrize(
+    ("line", "verb", "rest"),
+    [
+        (r"say: The interval [write i: x \in [0, 1)] is half open.", "write", r"x \in [0, 1)"),
+        ("say: Now [Step: 2] the answer.", "step", "2"),
+        ("say: Now [slide 3.2] the answer.", "slide", "3.2"),
+    ],
+)
+def test_steps_inside_a_say_written_a_little_loosely_are_still_steps(
+    line: str, verb: str, rest: str
+) -> None:
+    parser = StepParser()
+    parser.feed("title: T")
+    say = parser.feed(line)
+    assert say is not None and [(s.verb, s.text) for _, s in say.inline] == [(verb, rest)]
+    assert "[" not in say.text.replace("[0, 1)", "")  # nothing of it is said aloud

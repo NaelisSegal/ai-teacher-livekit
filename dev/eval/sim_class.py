@@ -35,8 +35,11 @@ lesson needs `part:` lines. A scenario is a JSON file:
       "start_at": "7",                   optional: begin at this part
       "minutes": 8,                      optional: the time slot, from the start
       "students": 6,
+      "personas": {"s1": "Ben, 41 ..."},  optional: students played by a model
+                                         (CH_STUDENTS), each described as a person
       "note": "what is being tried",
       "stop_after": "8",                 optional: stop when the teacher reaches this part
+      "stop_at": 300,                    optional: stop after this many seconds of class
       "events": [
         {"when": {"pause": 1, "after": 5}, "chat": ["s2", "35"]},
         {"when": {"poll": 1, "after": 3}, "vote": ["s1", 1]},
@@ -48,10 +51,17 @@ lesson needs `part:` lines. A scenario is a JSON file:
 `when` is one of: `at` (seconds of class time), `part` (the teacher says it has
 reached this part), `pause` (the nth thinking pause starts), `poll` (the nth poll
 opens), `said` (the first sentence containing this text is heard; fragile, as the
-teacher's wording changes), each with an optional `after` (seconds). `chat`, `vote` (option
+teacher's wording changes), `slide` (that slide is first shown, at `step` if given:
+`{"slide": 4, "step": 2}`), each with an optional `after` (seconds). `chat`, `vote` (option
 number from 0) and `react` (up, down, done) are what a student does. `every` on a
 pause or poll trigger repeats the action for every student (s1, s2 ...), with
 `spread` seconds between them.
+
+Slides: students are shown the words on the slide at the step it is at (as the
+teacher is told them, not the picture: so a misreading of a graph by a pretend
+student says nothing about the graph; designed slides need Chrome for that, as the lecturer does), and
+the transcript says when each slide and step is first shown, and where in a sentence a
+step written inside it happens.
 
 The transcript is written to logs/sims/, as Markdown, with the students'
 descriptions. It holds the pretend students' words. A scenario built from a real
@@ -79,8 +89,10 @@ load_dotenv(ROOT / "agent" / ".env.local")
 
 from lecturer.models.search import search  # noqa: E402
 from lecturer.models.writer_planner import Planner, Writer  # noqa: E402
+from lecturer.room.board import describe_line  # noqa: E402
 from lecturer.room.events import ClassEvents  # noqa: E402
 from lecturer.room.polls import Polls  # noqa: E402
+from lecturer.script import slide_pictures  # noqa: E402
 from lecturer.script.lesson import load_prep  # noqa: E402
 from lecturer.settings import limit, make_decisions, model_for  # noqa: E402
 from lecturer.speech.decider import VoiceDecider  # noqa: E402
@@ -151,6 +163,19 @@ class Vote:
     payload: str
 
 
+class SimEvents(ClassEvents):
+    """Class events, and a word to the simulation whenever the stage changes."""
+
+    on_stage: Any = None
+
+    async def emit(self, *events: dict[str, Any]) -> None:
+        await super().emit(*events)
+        if self.on_stage and any(
+            e.get("type", "").startswith(("slides.", "stage.")) for e in events
+        ):
+            self.on_stage()
+
+
 # -- the class --------------------------------------------------------------------------
 
 
@@ -181,10 +206,17 @@ class Sim:
     async def run(self) -> Path:
         sc = self.scenario
         prep = load_prep(sc["lesson"])
-        events = ClassEvents(FakeRoom())  # type: ignore[arg-type]
+        events = SimEvents(FakeRoom())  # type: ignore[arg-type]
+        events.on_stage = self.on_stage
         decider = VoiceDecider(
-            SimVoice(self.speed), events, pause_scale=1 / self.speed, watch_scale=1 / self.speed
-        )  # type: ignore[arg-type]
+            SimVoice(self.speed),  # type: ignore[arg-type]
+            events,
+            pause_scale=1 / self.speed,
+            watch_scale=1 / self.speed,
+            voice_speed=self.speed,
+        )
+        decider.folder = sc["lesson"].split("/")[0]  # as `lecturer/agent.py` does
+        decider.listeners.append(self.show_cues)
         polls = Polls(FakeRoom(), events)  # type: ignore[arg-type]
         decider.polls = polls
         students = [f"s{n}" for n in range(1, int(sc.get("students", 5)) + 1)]
@@ -200,7 +232,9 @@ class Sim:
             students=lambda: students,
             decisions=make_decisions(),
             planner=Planner(planner_model) if planner_model is not None else None,
-            minutes=sc.get("minutes"),
+            # A stretch that starts part-way has the time its parts take, not the
+            # whole lesson's (or the teacher plans for time it does not have).
+            minutes=sc.get("minutes") or self.time_left(prep, sc.get("start_at", "")),
             start_at=sc.get("start_at", ""),
             time_scale=self.speed,
             # The same limits as a real class (`lecturer/agent.py`).
@@ -276,23 +310,105 @@ class Sim:
             task.cancel()
         return self.write(teacher)
 
+    @staticmethod
+    def time_left(prep: Any, start_at: str) -> float | None:
+        """The minutes the parts from `start_at` on take, or None to keep the lesson's."""
+        parts = prep.segment.parts
+        ids = [p.id for p in parts]
+        if not start_at or start_at not in ids:
+            return None
+        return sum(p.minutes for p in parts[ids.index(start_at) :]) or None
+
     def describe(self, step: Any) -> str:
         if step.verb in ("write", "note"):
             return f"{step.verb} {step.id}: {step.text}"
         if step.verb == "mark":
             return f"mark {step.style} {step.id}{'.' + step.part if step.part else ''}"
-        if step.verb in ("title", "page", "slides", "slide"):
+        if step.verb in ("title", "page", "slides", "slide", "step", "sound", "image"):
             return f"{step.verb}: {step.text}"
+        if step.verb == "point":
+            return f"point {step.id}{'.' + step.part if step.part else ''}"
         if step.verb == "show":
             return "show: " + " / ".join(" | ".join(p["source"] for p in r) for r in step.rows)
         if step.verb == "poll":
             return "poll close" if step.style == "close" else ""
         return step.verb
 
+    # -- slides -------------------------------------------------------------------------
+
+    def on_stage(self) -> None:
+        """Say in the transcript when a slide or step is first shown, and fire scenario
+        events waiting for it."""
+        stage = self.events.stage
+        name = (stage.deck or {}).get("name", "")
+        if name and name != getattr(self, "_deck", ""):
+            self._deck, self._pictures = name, None
+            asyncio.get_running_loop().create_task(self._load_pictures(name))
+        shown = getattr(self, "_shown", set())
+        self._shown = shown
+        for n in stage.visible_slides():
+            at = stage.step_at(n)
+            if (n, at) in shown:
+                continue
+            shown.add((n, at))
+            title = stage.deck["slides"][n - 1]["title"]
+            self.out(f"🖼 slide {n} step {at}/{stage.step_count(n)}: {title}")
+            for index, ev in enumerate(self.scenario.get("events", [])):
+                when = ev["when"]
+                if index in self.fired or "slide" not in when:
+                    continue
+                if int(when["slide"]) == n and int(when.get("step", at)) == at:
+                    self.fired.add(index)
+                    asyncio.get_running_loop().create_task(
+                        self.act(ev, float(when.get("after", 0)))
+                    )
+
+    async def _load_pictures(self, name: str) -> None:
+        try:
+            self._pictures = await slide_pictures.make(name)
+        except Exception as e:  # students then see a designed slide's title only
+            self.out(f"⚠ students cannot be shown the words on the slides: {e}")
+
+    def show_cues(self, what: str, utt: Any, info: dict[str, Any]) -> None:
+        """In the transcript: a sentence's inside steps, at their place in its words."""
+        if what != "start" or not getattr(utt, "cues", None):
+            return
+        text, shift = utt.text, 0
+        for cue in sorted(utt.cues, key=lambda c: c.at):
+            mark = " ".join(f"⟦{self.describe(step)}⟧" for step in cue.steps) + " "
+            text = text[: cue.at + shift] + mark + text[cue.at + shift :]
+            shift += len(mark)
+        self.out(f"    ↳ _inside it:_ {text}")
+
+    def screen(self) -> str:
+        """What students can see: the slides on the stage, at their steps, and the board."""
+        stage, out = self.events.stage, []
+        for n in stage.visible_slides():
+            slide = stage.deck["slides"][n - 1]
+            at = stage.step_at(n)
+            if "html" in slide:
+                pictures = getattr(self, "_pictures", None)
+                seen = pictures.seen(n, at) if pictures else None
+                words = list(seen["words"]) if seen else []
+            else:
+                words = [
+                    str(item.get("content", ""))
+                    for item in slide["items"]
+                    if int(item.get("step", 1)) <= at and item.get("kind") != "image"
+                ]
+            out.append(
+                f'A slide is showing: "{slide["title"]}". On it now: '
+                + (" | ".join(words)[:1800] or "(a picture)")
+            )
+            out += [f"  Written on it: {describe_line(ln)}" for ln in stage.ink.get(n, [])]
+        if any(p["source"] == "board" for row in stage.rows for p in row) or not out:
+            out.append("The board:\n" + (describe_board(self.events.board) or "(empty)"))
+        return "\n".join(out)
+
     def students_turn(self, now: str, seconds: float) -> None:
         """Ask each model-played student what they do now."""
         self.since_turn = 0
-        board = describe_board(self.events.board)
+        board = self.screen()
         for student in self.sim_students:
             asyncio.get_running_loop().create_task(self.student_acts(student, now, seconds, board))
 
@@ -321,8 +437,11 @@ class Sim:
 
     async def watch(self, teacher: Teacher, stop_after: str) -> None:
         seen = 0
+        stop_at = float(self.scenario.get("stop_at", 0))
         while True:
             await asyncio.sleep(0.2)
+            if stop_at and self.t() >= stop_at:
+                return
             for entry in list(teacher.trace)[seen:]:
                 seen += 1
                 kind = entry["kind"]

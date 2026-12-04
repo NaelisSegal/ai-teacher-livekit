@@ -73,7 +73,7 @@ class SimStudent:
         situation = "\n\n".join(
             [
                 "The teacher lately said:\n" + "\n".join(f"- {t}" for t in heard[-25:]),
-                "On the board:\n" + (board or "(empty)"),
+                "What you can see (the slides and the board):\n" + (board or "(nothing yet)"),
                 "The chat lately:\n" + ("\n".join(chat[-10:]) or "(nothing)"),
                 "What you have typed so far:\n"
                 + ("\n".join(f"- {t}" for t in self.typed) or "(nothing)"),

@@ -491,8 +491,41 @@ async def test_the_writer_sees_a_designed_slide_once_for_each_step(monkeypatch: 
     assert "step 1 words" in texts[1] and "step 2 words" in texts[3]
     assert "slug (the iron slug, with the arrow under it)" in texts[1]
     assert "coil [not on it at this step]" in texts[1]
-    # Keep the written updates, while only the latest visible step occupies image context.
-    assert sum(isinstance(msg["content"], list) for msg in teacher._messages) == 1
+    # Each picture stays in the message it was shown with: taking one out would change
+    # a message the model's service has already stored.
+    assert sum(isinstance(msg["content"], list) for msg in teacher._messages) == 2
+
+
+def test_old_pictures_leave_the_conversation_rarely_and_several_at_once(monkeypatch: Any) -> None:
+    from lecturer.teaching import teacher as teaching
+
+    monkeypatch.setattr(teaching, "MOST_PICTURES", 4)
+    teacher, _, _ = make([])
+    picture = {"type": "image_url", "image_url": {"url": "data:"}}
+    for n in range(4):
+        content = [{"type": "text", "text": f"Slide {n}:"}, picture, {"type": "text", "text": "up"}]
+        teacher._messages += [
+            {"role": "user", "content": content},
+            {"role": "assistant", "content": "say: On we go."},
+        ]
+    assert teacher._forget_pictures(0) == []  # as many as may be kept: nothing is touched
+    changed = teacher._forget_pictures(1)
+    # One more would be too many, so the older ones go together, down to half.
+    assert [msg["content"] for msg in teacher._messages[:6:2]] == ["up", "up", "up"]
+    assert isinstance(teacher._messages[6]["content"], list)
+    assert len(changed) == 3 and all(isinstance(was, list) for _, was in changed)
+
+
+async def test_the_writer_is_told_when_a_step_inside_its_words_could_not_be_done() -> None:
+    teacher, writer, decider = make(
+        [
+            ["at: 1", "say: Look at this [mark: box nothing] line.", "pause: 1"],
+            ["say: On we go.", "end:"],
+        ]
+    )
+    await run(teacher, decider)
+    assert "Look at this line." in teacher._said  # the words were still said
+    assert "Inside a `say` you wrote [mark: box nothing]" in writer.shown[1]
 
 
 def test_writer_describes_fixed_panes_and_labels_both_pictures(monkeypatch: Any) -> None:
@@ -523,3 +556,22 @@ def test_writer_describes_fixed_panes_and_labels_both_pictures(monkeypatch: Any)
     text = teacher._stage_text()
     assert "loaded but not on the stage: slide 1" in text
     assert "showing: slide 2" in text and "showing: slide 3" in text
+
+
+async def test_the_model_that_sorts_messages_is_told_what_is_on_the_screen() -> None:
+    teacher, _, _ = make([])
+    stage = teacher._events.stage
+    slides = [{"title": "Where the curves meet", "items": [], "areas": {}}]
+    stage.apply({"type": "slides.load", "deck": {"id": "d", "title": "D", "slides": slides}})
+    stage.apply({"type": "stage.show", "rows": [[{"source": "slides"}]]})
+    asked: list[str] = []
+
+    class Decisions:
+        async def ask_many(self, questions: list[str]) -> list[float | None]:
+            asked.extend(questions)
+            return [0.9, 0.0]
+
+    teacher._decisions = Decisions()  # type: ignore[assignment]
+    teacher.on_chat("a", "why is the red line steeper?")
+    await until(lambda: bool(asked))
+    assert 'On the screen is a slide, "Where the curves meet"' in asked[0]

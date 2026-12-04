@@ -11,6 +11,7 @@ that has not been said yet.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import uuid
@@ -30,16 +31,45 @@ from ..room.polls import Polls
 from ..room.react import Reactions
 from ..room.screen import ScreenShare
 from ..room.stage import Stage, stage_events
+from ..script.deck import load_deck
 from ..script.lesson import Segment
 from ..script.steps import MADE_VERBS, SCREEN_VERBS, STAGE_VERBS, Step
-from .voice import Clip, Voice
+from .voice import WORDS_PER_SECOND, Clip, Voice
 
 logger = logging.getLogger("lecturer.decider")
 
 _sentences = tokenize.basic.SentenceTokenizer(min_sentence_len=12)
 
 WATCHING = "Watching the video"
+# A step inside a sentence is sent this long before its words: what is talked about
+# should be there as the words begin, and never after them.
+CUE_LEAD_MS = 120
 IN_GROUPS = "Working in groups"
+
+
+@dataclass
+class Cue:
+    """Steps written inside a sentence: done at a place in its words."""
+
+    at: int  # how many characters of the sentence come before it
+    steps: list[Step]
+    done: bool = False
+
+
+def cue_ms(clip: Any, text: str, at: int) -> float:
+    """When, from the start of a sentence's audio, the words at place `at` begin.
+
+    From the voice's own word timings where it gives them. Otherwise worked out from
+    how far through the words the place is: speech is even enough for that to land
+    within a word or two. While the audio is still being made, its length is a guess
+    from the number of words, so this is asked again as the moment comes near."""
+    known = clip.at_ms(at) if hasattr(clip, "at_ms") else None
+    if known is None:
+        length = clip.duration_ms
+        if not clip.ready:
+            length = max(length, len(text.split()) / WORDS_PER_SECOND * 1000)
+        known = length * min(at, len(text)) / max(len(text), 1)
+    return max(known - CUE_LEAD_MS, 0.0)
 
 
 @dataclass
@@ -47,7 +77,8 @@ class Utterance:
     """One thing in the speech queue: a sentence with its board changes, or a pause."""
 
     text: str = ""
-    board: list[Step] = field(default_factory=list)
+    board: list[Step] = field(default_factory=list)  # done as the sentence begins
+    cues: list[Cue] = field(default_factory=list)  # done part-way through it
     pause: float = 0.0
     pause_text: str = ""
     source: str = "script"  # script | writer | ready | answer | invite
@@ -73,9 +104,28 @@ def utterances_from_steps(
     for n, step in enumerate(steps):
         pos = (segment_id, n)
         if step.verb == "say":
-            for sentence in _sentences.tokenize(step.text):
-                last_say = Utterance(text=sentence, source=source, pos=pos)
-                out.append(last_say)
+            said = [
+                Utterance(text=sentence, source=source, pos=pos)
+                for sentence in _sentences.tokenize(step.text)
+            ]
+            out.extend(said)
+            last_say = said[-1] if said else last_say
+            # Each step written inside the words goes to the sentence its place is in.
+            ends, found = [], 0
+            for utt in said:
+                start = step.text.find(utt.text, found)
+                start = found if start < 0 else start  # (the splitter tidied the spaces)
+                found = start + len(utt.text)
+                ends.append((start, found))
+            for at, inner in step.inline if said else []:
+                n = next((i for i, (_, end) in enumerate(ends) if at < end), len(said) - 1)
+                place = min(max(at - ends[n][0], 0), len(said[n].text))
+                if place == 0:
+                    said[n].board.append(inner)  # as the sentence begins
+                elif said[n].cues and said[n].cues[-1].at == place:
+                    said[n].cues[-1].steps.append(inner)
+                else:
+                    said[n].cues.append(Cue(place, [inner]))
         elif step.verb == "pause":
             out.append(Utterance(pause=step.seconds, pause_text=step.text, source=source, pos=pos))
             last_say = None
@@ -112,7 +162,12 @@ def utterances_from_steps(
             )
             last_say = None
         elif last_say is not None and step.verb not in ("title", "clear"):
-            last_say.board.append(step)
+            # As written: after any step inside the sentence's words. (Those come part
+            # of the way through it, and this was written after them.)
+            if last_say.cues:
+                last_say.cues[-1].steps.append(step)
+            else:
+                last_say.board.append(step)
         else:
             # A new page never rides on the sentence before it.
             last_say = None
@@ -133,8 +188,13 @@ class VoiceDecider:
         gap_ms: int = 120,
         pause_scale: float = 1.0,
         watch_scale: float = 1.0,
+        voice_speed: float = 1.0,
     ) -> None:
+        """`voice_speed`: a pretend voice that says a sentence faster than its length
+        (a simulated class) says how many times faster, so that steps inside the
+        sentence keep their place in it."""
         self._voice = voice
+        self._voice_speed = voice_speed
         self._events = events
         self._screen = screen
         self._screen_steps: asyncio.Queue[Step] = asyncio.Queue()
@@ -145,6 +205,7 @@ class VoiceDecider:
         self.drawings: Pictures | None = None  # draws diagrams, if there is a drawing model
         self.groups: Groups | None = None  # splits the class into groups
         self.folder = ""  # the lesson's own folder: where a file named without one is
+        self.deck = ""  # the lesson's own deck, loaded when a slide is first asked for
         self._side_tasks: set[asyncio.Task[None]] = set()
         self._screen_worker: asyncio.Task[None] | None = None
         self._queue: deque[Utterance] = deque()
@@ -352,7 +413,20 @@ class VoiceDecider:
         here too: they take a moment, so they run beside the sentence, not before it."""
         out: list[dict[str, Any]] = []
         scratch: Stage | None = None
-        for step in steps:
+        steps = list(steps)
+        readied = False
+        i = 0
+        while i < len(steps):
+            step = steps[i]
+            i += 1
+            if not readied and step.verb in ("slide", "step", "show"):
+                # Asking for a slide is asking for the class to see it: the lesson's
+                # deck is loaded and put on the stage first, if it is not there.
+                first = self._slides_first(step, scratch or self._events.stage)
+                if first:
+                    steps[i - 1 : i - 1] = first
+                    readied, i = True, i - 1
+                    continue
             if step.verb in SCREEN_VERBS:
                 self._screen_do(step)
             elif step.verb == "poll":
@@ -414,6 +488,22 @@ class VoiceDecider:
             if step.verb in MADE_VERBS and (maker := self._maker(step)) is not None:
                 maker.make(step.id, step.text, step.on)
         return out
+
+    def _slides_first(self, step: Step, stage: Stage) -> list[Step]:
+        """What has to be done before a step that needs the slides: loading the
+        lesson's deck, and putting the slides on the stage."""
+        panes = [pane["source"] for row in stage.rows for pane in row]
+        shows = step.verb == "show" and any(p["source"] == "slides" for r in step.rows for p in r)
+        first: list[Step] = []
+        if stage.deck is None and self.deck and (shows or step.verb in ("slide", "step")):
+            try:
+                load_deck(self.deck)
+            except Exception:  # said by the step itself: there are no slides
+                return []
+            first.append(Step("slides", text=self.deck))
+        if step.verb in ("slide", "step") and "slides" not in panes and (stage.deck or first):
+            first.append(Step("show", rows=[[{"source": "slides"}]]))
+        return first
 
     def _maker(self, step: Step) -> Pictures | None:
         """What makes this step's picture: the image model, or the drawing model."""
@@ -480,6 +570,10 @@ class VoiceDecider:
         if utt.text:
             clip = utt.clip or self._voice.prepare(utt.text)
             ready_in_time = False
+            # The steps inside the sentence, done beside it, and how it ended for them.
+            cues: asyncio.Task[None] | None = None
+            over = asyncio.Event()
+            again: list[bool] = []
 
             async def show(dur: float | None) -> None:
                 """Send the sentence and its board and stage changes."""
@@ -497,16 +591,25 @@ class VoiceDecider:
                 await self._events.emit(*first, say, *self._step_events(utt.board, dur))
 
             async def on_start() -> None:
-                nonlocal ready_in_time
+                nonlocal ready_in_time, cues
                 ready_in_time = clip.ready
                 if utt.asked is not None:
                     waited = round((time.monotonic() - utt.asked) * 1000)
                     self._events.note("answer_began", ms_after_question=waited)
                 await show(clip.duration_ms if clip.ready else None)
                 self._tell("start", utt)
+                if utt.cues:
+                    cues = asyncio.create_task(self._cues(utt, clip, over, again))
 
             self._cut_by_hold = False
             played = await self._voice.play(clip, on_start)
+            if cues is not None:
+                # The sentence is over. Steps it did not reach are done now, unless it
+                # was cut off by a hold and will be said again: then they wait for that.
+                if not played.completed and self._cut_by_hold:
+                    again.append(True)
+                over.set()
+                await cues
             self._events.note(
                 "tts",
                 id=utt.id,
@@ -542,7 +645,13 @@ class VoiceDecider:
                 self._events.note("voice_failed", id=utt.id)
                 await show(None)
                 self._tell("start", utt)
-                await asyncio.sleep(1 + len(utt.text.split()) / 2.5)
+                reading = 1 + len(utt.text.split()) / 2.5
+                cues = asyncio.create_task(
+                    self._cues(utt, clip, over, again, reading * 1000 * self._voice_speed)
+                )
+                await asyncio.sleep(reading)
+                over.set()
+                await cues
                 await self._events.emit({"type": "cut", "id": utt.id, "heard_ms": 0})
                 self._tell("heard", utt)  # read as a caption, which is the best there is
             else:
@@ -562,6 +671,7 @@ class VoiceDecider:
                         hold_after=utt.hold_after,
                         tag=utt.tag,
                         begun=True,
+                        cues=[cue for cue in utt.cues if not cue.done],
                     )
                     self._queue.appendleft(again)
                     return True
@@ -591,6 +701,53 @@ class VoiceDecider:
             waited = asyncio.get_running_loop().time() - began
             self._tell("pause.end", utt, early=early, waited=waited)
         return False
+
+    async def _cues(
+        self,
+        utt: Utterance,
+        clip: Any,
+        over: asyncio.Event,
+        again: list[bool],
+        length_ms: float | None = None,
+    ) -> None:
+        """Do the steps written inside a sentence, each as its place in the words is
+        reached. Started as the sentence's audio starts.
+
+        `over` is set when the sentence ends. What has not been reached by then is
+        done at once (the class must not miss a change because a sentence was cut
+        short), unless `again` says the sentence will be said again: then the rest is
+        left for that. `length_ms`: for a sentence with no audio, how long it is shown.
+        """
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+
+        def passed() -> float:
+            return (loop.time() - began) * 1000 * self._voice_speed
+
+        for cue in sorted((c for c in utt.cues if not c.done), key=lambda c: c.at):
+            while not over.is_set():
+                if length_ms is not None:
+                    due = length_ms * cue.at / max(len(utt.text), 1)
+                else:
+                    due = cue_ms(clip, utt.text, cue.at)
+                wait = (due - passed()) / 1000 / self._voice_speed
+                if wait <= 0:
+                    break
+                # Not the whole wait at once: the audio's length may still be a guess.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(over.wait(), min(wait, 0.05))
+            if over.is_set() and again:
+                return
+            if length_ms is not None and not over.is_set():
+                # A caption, with no voice to stop: a hold (someone given the floor)
+                # still stops what it would show next.
+                await self._may_speak.wait()
+            cue.done = True
+            left = max((length_ms or clip.duration_ms) - passed(), 0) or None
+            try:
+                await self._events.emit(*self._step_events(cue.steps, left))
+            except Exception:
+                logger.exception("could not perform a step inside a %s sentence", utt.source)
 
     async def _pause(
         self, seconds: float, text: str, watching: bool = False, groups: bool = False

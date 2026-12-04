@@ -27,6 +27,7 @@ time. It is seen in a `video` pane of the stage, or in a slide that holds it.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -288,6 +289,64 @@ def _show_with_sound(stage: Stage, event: dict[str, Any]) -> list[dict[str, Any]
     return out
 
 
+def _named(slide: dict[str, Any] | None, name: str, to: str) -> None:
+    """Check that the slide showing has an item, area or part of this name. If it has
+    not, nothing would be drawn, and the teacher would go on as if it had been: so it
+    is an error the teacher is told, with the names there are."""
+    if not name:
+        return
+    if slide is None:
+        raise ValueError(f"there is no slide showing to {to} anything on")
+    names = [
+        *(str(item["name"]) for item in slide.get("items", []) if item.get("name")),
+        *slide.get("areas", {}),
+        *slide.get("parts", []),
+    ]
+    if name not in names:
+        there = f"it has: {', '.join(names)}" if names else "nothing on it has a name"
+        raise ValueError(f"the slide showing has nothing called {name!r} to {to} ({there})")
+
+
+def slide_place(text: str, stage: Stage) -> tuple[int, int | None]:
+    """The slide, and the step if one is given, that a `slide:` step asks for.
+
+    `7`, `7.2`, `next`, `back`, or a title: the slide of that title, or failing that
+    the only one whose title has those words in it. A slide or step that is not there
+    is an error that says what is there, for the teacher to be told. Showing the
+    nearest one would be showing something the teacher did not mean.
+    """
+    count = stage.slide_count()
+    if count == 0:
+        raise ValueError("there are no slides loaded")
+    at: int | None = None
+    if text in ("next", "back"):
+        n = stage.slide + (1 if text == "next" else -1)
+        if not 1 <= n <= count:
+            raise ValueError(f"there is no slide {text} from slide {stage.slide} of {count}")
+        return n, None
+    place = re.fullmatch(r"(\d+)(?:\.(\d+))?", text)
+    if place:
+        n, at = int(place[1]), int(place[2]) if place[2] else None
+        if not 1 <= n <= count:
+            raise ValueError(f"there is no slide {n}: the deck has {count}")
+    else:
+        titles = [str(s["title"]).casefold() for s in stage.deck["slides"]]  # type: ignore[index]
+        want = " ".join(text.casefold().split())
+        found = [i for i, title in enumerate(titles, 1) if title == want]
+        found = found or [i for i, title in enumerate(titles, 1) if want in title]
+        if len(found) != 1:
+            which = ", ".join(f"{i} ({stage.deck['slides'][i - 1]['title']})" for i in found[:4])  # type: ignore[index]
+            raise ValueError(
+                f"{len(found)} slides have a title like {text!r}: {which}. Give the number"
+                if found
+                else f"no slide has a title like {text!r}. Give the number"
+            )
+        n = found[0]
+    if at is not None and not 1 <= at <= stage.step_count(n):
+        raise ValueError(f"slide {n} has {stage.step_count(n)} steps, so there is no step {at}")
+    return n, at
+
+
 def stage_events(
     step: Step, stage: Stage, sentence_ms: float | None = None, folder: str = ""
 ) -> list[dict[str, Any]]:
@@ -314,6 +373,12 @@ def stage_events(
                 {"type": "slides.step", "at": at, "replay": True},
                 *_step_sound(showing, at, visible),
             ]
+        if step.text.isdecimal() and not 1 <= int(step.text) <= last:
+            # Not the nearest step there is: that could be an answer, shown by mistake.
+            raise ValueError(
+                f"slide {stage.slide} has {last} step{'s' if last != 1 else ''}, "
+                f"so there is no step {step.text}"
+            )
         to = {"next": at + 1, "back": at - 1}.get(step.text) or (
             int(step.text) if step.text.isdecimal() else 1
         )
@@ -387,15 +452,17 @@ def stage_events(
     if step.verb == "slides":
         return _show_with_sound(stage, {"type": "slides.load", "deck": load_deck(step.text)})
     if step.verb == "slide":
-        if step.text == "next":
-            n = stage.slide + 1
-        elif step.text == "back":
-            n = stage.slide - 1
-        else:
-            n = int(step.text)
-        n = min(max(n, 1), max(stage.slide_count(), 1))
-        return _show_with_sound(stage, {"type": "slides.go", "n": n})
+        n, at = slide_place(step.text, stage)
+        out = _show_with_sound(stage, {"type": "slides.go", "n": n})
+        if at is not None and at != stage.step_at(n):
+            # In the same message as the move, so a browser never draws the slide at
+            # the step it was left on first.
+            slide = stage.deck["slides"][n - 1] if stage.deck else None
+            out.append({"type": "slides.step", "at": at})
+            out.extend(_step_sound(slide, at, forward=at > stage.step_at(n)))
+        return out
     if step.verb == "point":
+        _named(showing, step.part, "point at")
         return [{"type": "slides.point", "name": step.part}]
     if step.verb in ("write", "note"):
         return [
@@ -412,6 +479,8 @@ def stage_events(
         ev: dict[str, Any] = {"type": "slides.mark", "style": step.style}
         if step.id == "slide":
             if step.part:
+                if step.style != "clear":
+                    _named(showing, step.part, "mark")
                 ev["name"] = step.part
         else:
             ev["id"] = step.id

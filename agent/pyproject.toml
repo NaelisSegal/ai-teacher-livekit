@@ -28,6 +28,12 @@ openai = [
 draw = [
     "resvg-py>=0.5",
 ]
+cartesia = [
+    "livekit-plugins-cartesia~=1.8.0",
+]
+elevenlabs = [
+    "livekit-plugins-elevenlabs~=1.8.0",
+]
 
 [dependency-groups]
 dev = [

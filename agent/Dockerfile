@@ -12,5 +12,7 @@ COPY agent/pyproject.toml agent/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --extra openai
 COPY agent/ ./
 COPY web/lib/slideFrame.ts /app/web/lib/slideFrame.ts
+# The house font, drawn into the pictures of slides the teacher is shown.
+COPY web/fonts/ /app/web/fonts/
 RUN uv sync --locked --no-dev --extra openai
 CMD ["uv", "run", "--no-sync", "python", "-m", "lecturer.agent", "start"]

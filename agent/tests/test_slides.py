@@ -241,3 +241,65 @@ def test_prepared_video_is_only_playable_once_revealed() -> None:
     assert stage.video_in_view() is None
     run(stage, "step: next")
     assert stage.video_in_view()["id"] == "c/recording.mp4"
+
+
+def test_a_slide_is_reached_by_number_by_place_and_by_title() -> None:
+    stage = Stage()
+    slides = [
+        {"title": "The Warring States", "items": [], "areas": {}, "steps": 3},
+        {"title": "The Warring States, year by year", "items": [], "areas": {}},
+        {"title": "Standards", "items": [], "areas": {}, "steps": 4},
+    ]
+    stage.apply({"type": "slides.load", "deck": {"id": "d", "title": "D", "slides": slides}})
+    stage.apply({"type": "stage.show", "rows": [[{"source": "slides"}]]})
+    run(stage, "slide: 3.2")
+    assert (stage.slide, stage.step_at(3)) == (3, 2)
+    run(stage, "slide: The Warring States")  # the slide of exactly that title
+    assert stage.slide == 1
+    run(stage, "slide: standards")
+    assert (stage.slide, stage.step_at(3)) == (3, 2)  # at the step it was left on
+    run(stage, "slide: year by year")  # the only one with those words in its title
+    assert stage.slide == 2
+    # What is not there is not guessed at: the nearest slide could be the wrong one.
+    for line, why in [
+        ("slide: 9", "the deck has 3"),
+        ("slide: 3.7", "slide 3 has 4 steps"),
+        ("slide: Warring", "2 slides have a title like"),
+        ("slide: Mencius", "no slide has a title like"),
+        ("slide: back", "no slide back from slide 1"),
+    ]:
+        stage.apply({"type": "slides.go", "n": 1})
+        with pytest.raises(ValueError, match=why):
+            run(stage, line)
+    stage.apply({"type": "slides.go", "n": 3})
+    with pytest.raises(ValueError, match="no step 9"):
+        run(stage, "step: 9")
+
+
+def test_a_deck_is_numbered_for_the_teacher_to_read() -> None:
+    text = "slide: A\nabout: x\nstep: one\nstep: two\n\nslide: B\n> text"
+    assert decks.numbered(text) == (
+        "slide 1: A\nabout: x\nstep 1: one\nstep 2: two\n\nslide 2: B\n> text"
+    )
+
+
+def test_pointing_at_what_a_slide_does_not_have_is_an_error_and_not_passed_over() -> None:
+    stage = Stage()
+    slides = [{"title": "Map", "items": [], "areas": {}, "html": "c/map.html", "parts": ["song"]}]
+    stage.apply({"type": "slides.load", "deck": {"id": "d", "title": "D", "slides": slides}})
+    run(stage, "point: slide.song")
+    assert stage.pointer == {1: "song"}
+    # Nothing would be drawn, and the teacher would go on as if it had been.
+    with pytest.raises(ValueError, match=r"nothing called 'qin' to point at \(it has: song\)"):
+        run(stage, "point: slide.qin")
+    with pytest.raises(ValueError, match="nothing called 'qin' to mark"):
+        run(stage, "mark: box slide.qin")
+    run(stage, "mark: clear slide.qin")  # clearing what was never marked harms nothing
+
+
+def test_numbered_steps_count_what_is_there_from_the_start_as_step_one() -> None:
+    text = "slide: S\n> Price goes up.\nstep: The curve appears\n$ y = x\nstep: The answer\n> 42"
+    deck, guide = read_deck(HEAD + text, "c")
+    assert deck["slides"][0]["steps"] == 3 and guide[0]["steps"][1] == "The curve appears"
+    assert "step 2: The curve appears" in decks.numbered(text)
+    assert "step 3: The answer" in decks.numbered(text)

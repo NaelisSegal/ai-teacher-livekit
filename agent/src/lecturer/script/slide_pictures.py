@@ -38,8 +38,9 @@ from .lesson import lesson_dirs, lesson_file
 from .media import picture_file
 
 FRAME = Path(__file__).resolve().parents[4] / "web" / "lib" / "slideFrame.ts"
+FONTS = FRAME.parents[1] / "fonts"
 WIDTH, HEIGHT, SCALE = 1280, 720, 0.8  # pictures of 1024 x 576
-VERSION = "1"
+VERSION = "2"  # 2: drawn in the house font
 
 # The words a student can read, in page order, and the parts that can be seen.
 LOOK = """(() => {
@@ -88,7 +89,21 @@ def _frame() -> tuple[str, str]:
         raise PictureError(f"{FRAME} is not as expected")
     # As a template literal gives it: only `${MOST_STEPS}` and doubled backslashes.
     text = script[1].replace("${MOST_STEPS}", most[1]).replace("\\\\", "\\")
-    return text, style[1]
+    return text, _fonts_inside(style[1])
+
+
+def _fonts_inside(style: str) -> str:
+    """The frame's style with its fonts carried in it, as `data:` addresses: these
+    pictures are drawn with no network. (A class fetches them: `app/slide-fonts/`.)"""
+
+    def inside(m: re.Match[str]) -> str:
+        try:
+            data = (FONTS / m[1]).read_bytes()
+        except OSError:
+            return m[0]  # drawn in the fallback font, which is close enough to see
+        return f'url("data:font/woff2;base64,{base64.b64encode(data).decode()}")'
+
+    return re.sub(r'url\("/slide-fonts/([\w.-]+)"\)', inside, style)
 
 
 def _store() -> Path:
@@ -101,7 +116,8 @@ def _page(html: str, script: str, style: str) -> str:
     """The slide as its frame has it, with its pictures read from the lesson folders."""
 
     def local(m: re.Match[str]) -> str:
-        name = picture_file(m[1])
+        font = re.fullmatch(r"[a-z0-9-]+/\w[\w.-]*\.(woff2|woff|ttf|otf)", m[1], re.ASCII)
+        name = m[1] if font else picture_file(m[1])
         if not name:
             return "about:blank"
         path = lesson_file(name).resolve()
@@ -109,7 +125,7 @@ def _page(html: str, script: str, style: str) -> str:
             return "about:blank"
         ext = Path(name).suffix.lower()[1:]
         subtype = {"svg": "svg+xml", "jpg": "jpeg"}.get(ext, ext)
-        mime = f"image/{subtype}"
+        mime = f"font/{ext}" if font else f"image/{subtype}"
         return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
     html = re.sub(r"/lesson-files/([a-z0-9-]+/\w[\w.-]*)", local, html, flags=re.ASCII)
