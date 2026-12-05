@@ -64,7 +64,7 @@ from ..models.writer_planner import ModelError, Plan, Planner, Writer
 from ..room.board import describe_line
 from ..room.events import ClassEvents
 from ..room.floor import spoken_name
-from ..script.deck import slide_guide
+from ..script.deck import numbered, slide_guide
 from ..script.lesson import Part, Prep
 from ..script.media import VideoRef, video_ref, videos_in
 from ..script.slide_pictures import Pictures
@@ -103,6 +103,9 @@ NO_WRITER = (
 )
 STARTERS = ("say", "pause", "title", "clear")  # steps that begin a new utterance
 MAX_SAYS = 8  # a turn is cut off after this many `say` lines, to stay quick to change
+# Pictures of slides kept in the conversation with the writer. (A request may hold 100
+# pictures at most, for some models.)
+MOST_PICTURES = 60
 
 
 ADDRESS = re.compile(r"https?://[^\s<>\"'`]+")
@@ -243,6 +246,7 @@ class Teacher:
         self._length = (minutes or prep.segment.minutes or 20) * 60
         self._scale = time_scale
         self._deck_name = prep.deck_name
+        decider.deck = decider.deck or prep.deck_name  # loaded when first asked for
         self._folder = decider.folder or prep.segment.course
         self._look_up = look_up
         # The videos from the web that may be shown: the ones in the lesson prep, and
@@ -259,7 +263,12 @@ class Teacher:
             f"## Teaching notes\n\n{prep.notes or '(none)'}\n\n"
             f"## The script\n\n{self._script_shown(prep)}\n\n"
             f"## The slide deck{f' ({prep.deck_name})' if prep.deck else ''}\n\n"
-            f"{prep.deck or '(none)'}\n"
+            + (
+                "(Its slides and steps are numbered here, as you go to them: "
+                f"`slide: 3.2`.)\n\n{numbered(prep.deck)}\n"
+                if prep.deck
+                else "(none)\n"
+            )
         )
         # A lecturer teaching a group that split from a class is told what it is for.
         self._group = bool(brief)
@@ -481,6 +490,9 @@ class Teacher:
                 logger.exception("could not describe a shared video")
                 about = f"a {ref.site} video"
             line.video = f"{about}. To show it: `video: {address}`"
+        if showing := self._on_screen():
+            # So that a question about what is on the screen is seen as one.
+            doing = f"{doing}\n{showing}".strip()
         scene = ask.scene(self._prep.segment.title, self._said, line.text, doing)
         line.scene = scene
         questions = [ask.for_teacher(scene), ask.urgent(scene)]
@@ -531,6 +543,19 @@ class Teacher:
             elif not line.shown and not self._asked:
                 self._asked = "respond"  # (if it has been shown, the teacher has seen it)
             self._wake.set()
+
+    def _on_screen(self) -> str:
+        """The slide on the stage, in a sentence, for the model that sorts messages."""
+        stage = self._events.stage
+        visible = stage.visible_slides()
+        if not visible or not stage.deck:
+            return ""
+        n = stage.slide if stage.slide in visible else visible[0]
+        title = stage.deck["slides"][n - 1]["title"]
+        steps = slide_guide(stage.deck, n)["steps"]
+        at = stage.step_at(n)
+        shows = f": {steps[at - 1]}" if len(steps) >= at else ""
+        return f'On the screen is a slide, "{title}"{shows}'[:400]
 
     async def _mark(self, line: ChatLine, expect: str) -> None:
         """Ask whether a typed answer is right, if the teacher said what is right."""
@@ -760,14 +785,7 @@ class Teacher:
         for line in chat:
             line.shown = True
         content: Any = update
-        old_images = []
-        if self._shown_pictures != shown_before:
-            # The conversation keeps each written update. Only pictures of the
-            # currently visible steps need to remain in the model's context.
-            for msg in self._messages:
-                if isinstance(msg["content"], list):
-                    old_images.append((msg, msg["content"]))
-                    msg["content"] = msg["content"][-1]["text"]
+        old_images = self._forget_pictures(len(pictures))
         if pictures:
             content = []
             for n, at, png in pictures:
@@ -845,6 +863,35 @@ class Teacher:
                 self._read_script()
         else:
             self._empty = 0
+
+    def _forget_pictures(self, coming: int) -> list[tuple[dict[str, Any], Any]]:
+        """Take the older pictures of slides out of the conversation, if `coming` more
+        would make too many. Returns the messages changed, as they were.
+
+        A picture stays in the message it was first shown with. Taking one out
+        changes a message the model's service has already stored, and everything
+        after that message is then stored again, at the full price. With a picture
+        taken out at every change of slide, that was most of what a class with
+        slides cost. So nothing is taken out until there are many, and then the older
+        half goes at once, which costs one such storing.
+        """
+
+        def pictures(msg: dict[str, Any]) -> int:
+            parts = msg["content"] if isinstance(msg["content"], list) else []
+            return sum(1 for part in parts if part.get("type") != "text")
+
+        count = sum(pictures(msg) for msg in self._messages)
+        if count + coming <= MOST_PICTURES:
+            return []
+        changed = []
+        for msg in self._messages:
+            if count + coming <= MOST_PICTURES // 2:
+                break
+            if pictures(msg):
+                count -= pictures(msg)
+                changed.append((msg, msg["content"]))
+                msg["content"] = msg["content"][-1]["text"]
+        return changed
 
     def _take_back(self) -> list[Utterance]:
         """Take back what was written and not yet begun, and wind the reader back."""
@@ -1004,6 +1051,15 @@ class Teacher:
             self._buffer_snapshot = copy.deepcopy(self._parser)
         before = copy.deepcopy(self._parser)
         step = self._parser.feed(line)
+        for problem in self._parser.problems:
+            # A step inside the words could not be read. The words are said without it.
+            self._trace("bad line", line=line, why=problem)
+            self._events.note("bad_line", verb="say", why=problem)
+            self._told.append(
+                f"Inside a `say` you wrote {problem}. It was left out, and the words were "
+                "said. If you spoke as if it was done, put that right."
+            )
+        self._parser.problems.clear()
         if step is None:
             if word not in ("gap", "column"):
                 # The line could not be read, so nothing was done. The writer is told:
@@ -1242,6 +1298,8 @@ class Teacher:
             out.append(
                 f"Its parts (mark, point at, or write beside with @name): {'; '.join(listed)}."
             )
+        elif not slide["areas"]:
+            out.append("Nothing on it has a name, so nothing on it can be pointed at or marked.")
         if slide["areas"]:
             out.append(f"Its areas to write in: {', '.join(slide['areas'])}.")
         if (
@@ -1291,8 +1349,8 @@ class Teacher:
                     out.append(f"You have written on this slide: {listed}.")
         elif self._deck_name:
             out.append(
-                f"No slides loaded yet: students see no slide until you write "
-                f"`slides: {self._deck_name}` and a `show:` with slides in it."
+                "The slides are not on the stage yet. The first `[slide: ...]` in a `say` "
+                "puts them there: `[slide: 1.1]` for the first slide at its first step."
             )
         lines = []
         for ln in board.lines:

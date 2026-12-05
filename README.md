@@ -169,6 +169,16 @@ and in `agent/.env.local`:
     CH_TTS=livekit.plugins.openai:TTS
     CH_TTS_OPTIONS={"model": "gpt-4o-mini-tts", "voice": "ash"}
 
+A voice that gives the time of each word lets a slide change on the very word the
+teacher wrote it at (a step inside a `say`); with any other voice its moment is worked
+out from how far through the sentence it is. Cartesia's and ElevenLabs' voices give
+word timings, OpenAI's does not:
+
+    (cd agent && uv sync --extra cartesia)      # or --extra elevenlabs
+
+    CARTESIA_API_KEY=...                        # or ELEVEN_API_KEY=...
+    CH_TTS=livekit.plugins.cartesia:TTS         # or livekit.plugins.elevenlabs:TTS
+
 For another plugin, install it (`cd agent && uv add livekit-plugins-<name>`) and name
 its class the same way. On a Mac, `CH_TTS=mac` uses the built-in `say` command, free,
 for trying things out.

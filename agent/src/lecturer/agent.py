@@ -216,6 +216,8 @@ async def lecture(ctx: JobContext) -> None:
     decider = VoiceDecider(voice, events, screen=screen, pause_scale=pause_scale)
     # A picture or video named without a folder is in the lesson's own.
     decider.folder = lesson.split("/")[0]
+    # The lesson's own deck: loaded when a slide is first asked for.
+    decider.deck = next((s.text for s in segment.steps if s.verb == "slides"), "") or segment.slides
     if (images := image_model()) is not None:
         decider.pictures = Pictures(events, images, ctx.room.name, most=limit("images"))
     if (drawer := drawing_model()) is not None:

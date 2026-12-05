@@ -1,0 +1,15 @@
+---
+id: cues
+course: test
+title: Steps on cue
+cover: optional
+slides: test/steps
+source: A short test of steps written inside the words of a sentence. Not a lesson.
+---
+title: Steps on cue
+say: This sentence is said with the board alone, and nothing changes in it.
+say: The slides come on the stage as these words begin. [slide: 1.1] Here is the first slide, at its first step.
+say: The next step comes in the middle of this sentence, [step: 2] right here, and then the sentence goes on for a while.
+say: Now the pointer goes to the slug [point: slide.slug] at this word, and then away again [point: off] at the end.
+say: A line on the board comes with the words about it. [show: slides | board] [write c: t = d / v] Time is distance over speed.
+say: Last, a jump to the second slide at its third step [slide: 2.3] as this is said.

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import sys
+from pathlib import Path
 
 from .script.deck import DeckError, parse_deck
 from .script.lesson import is_lesson, lesson_file, load_prep
@@ -55,7 +56,7 @@ def check(name: str) -> list[tuple[str, str]]:
         out.append(("ok", f'the notes read, with no script: "{seg.title}"'))
         out.append(("ok", f"{len(seg.parts)} parts, {total:g} minutes between them{slot}"))
         out.append(
-            ("note", "it is taught live only: with no writer model there is nothing to read")
+            ("note", "it has no script, so it is taught live only (it needs a writer model)")
         )
         if seg.minutes and total > seg.minutes:
             out.append(("note", f"the parts add up to more than the slot ({seg.minutes:g})"))
@@ -196,6 +197,11 @@ def file_there(name: str, what: str, line: int = 0) -> list[tuple[str, str]]:
 
 
 def main(argv: list[str]) -> int:
+    from dotenv import load_dotenv
+
+    # The same settings as the lecturer (where lessons are, CH_LESSONS_DIR), so that a
+    # lesson the lecturer would find is checked where it is.
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env.local")
     if not argv:
         print(__doc__.strip().splitlines()[2].strip())
         return 2

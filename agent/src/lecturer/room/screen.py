@@ -155,11 +155,21 @@ async def start_chrome(
             startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles}),
         )
     # Chrome reads commands on its descriptor 3 and writes replies on 4. A small
-    # shell line puts our two pipes there.
+    # Python line puts our two pipes there. (Not a shell line: on Debian and Ubuntu
+    # /bin/sh is dash, which refuses `3<&12`, "Bad fd number", for any descriptor
+    # above 9, and a lecturer's pipes usually are.) The pipes are copied out of the
+    # way first, so that neither is lost if one of them is already 3 or 4.
     return await asyncio.create_subprocess_exec(
-        "/bin/sh",
+        sys.executable,
         "-c",
-        f'exec "$0" "$@" 3<&{commands} 4>&{replies}',
+        "import fcntl, os, sys\n"
+        "ours = [int(sys.argv[1]), int(sys.argv[2])]\n"
+        "a, b = (fcntl.fcntl(fd, fcntl.F_DUPFD, 10) for fd in ours)\n"
+        "os.dup2(a, 3), os.dup2(b, 4)\n"
+        "for fd in {a, b, *ours} - {3, 4}: os.close(fd)\n"
+        "os.execv(sys.argv[3], sys.argv[3:])",
+        str(commands),
+        str(replies),
         chrome,
         "--remote-debugging-pipe",
         *flags,
