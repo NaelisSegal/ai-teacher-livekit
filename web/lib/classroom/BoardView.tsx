@@ -56,6 +56,8 @@ function Picture({ line }: { line: BoardLine }) {
   }
   return (
     <div className="ch-line ch-line-image">
+      {/* Its size is not known ahead, which next/image needs. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={address} alt={line.alt ?? ''} />
     </div>
   );

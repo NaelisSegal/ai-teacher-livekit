@@ -15,6 +15,8 @@ function Item({ item, mark, video }: { item: SlideItem; mark?: MarkStyle; video:
     // Pictures come from the lesson's own folder, through /lesson-files.
     return (
       <div className="ch-slide-image">
+        {/* Its size is not known ahead, which next/image needs. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={`/lesson-files/${item.content}`} alt="" />
       </div>
     );
