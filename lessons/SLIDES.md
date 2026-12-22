@@ -2,12 +2,11 @@
 
 How to make a deck that a live AI teacher teaches well from. It is written for whoever
 makes slides, person or model. How a deck file is written is in `README.md` beside
-this file; how to make one, step by step, and check it, is in
-`.claude/skills/make-slides/SKILL.md`.
+this file; how to make one, step by step, and check it, is in `dev/slides/README.md`.
 
 The approach: function first. Every word, shape, colour and movement on a slide has a
 job, and the slide is judged by whether it does that job. The look comes after that,
-as a quiet house style laid over a slide that already works.
+laid over a slide that already works.
 
 ## What a slide is for
 
@@ -29,16 +28,15 @@ last one, or use the board.
 - **The voice leads, and the slide follows it.** The teacher changes slide and step
   at the words that are about them (`[step: 3]` inside a sentence). A step should be
   something the teacher can introduce in a sentence or two.
-- **Predict, then show.** The lessons here ask before they tell. A step that shows an
-  answer comes after the step that asks the question, and the asking step gives
-  nothing away: no answer in small print, no gap shaped like the answer, no arrow
+- **A question before its answer.** Where a lesson asks before it tells, the step that
+  shows the answer comes after the step that asks, and the asking step gives nothing
+  away: no answer in small print, no gap shaped like the answer, no arrow
   already pointing the right way.
 - **Not always in order.** The teacher may go to any slide or step from any other,
   come back later, or skip one. Each step must make sense on its own, however it was
   reached. A slide whose steps are states with no order (three prices to try, three
   cases) is fine. Say so in its `about:` line.
-- **About three people,** sometimes one, sometimes ten. They are watching, not
-  clicking. Nothing on a slide can be pressed.
+- **Students are watching, not clicking.** Nothing on a slide can be pressed.
 - **Watched on any screen, often a phone.** A slide is drawn in each student's
   browser, as a small web page that fills the space the class gives it: the whole stage,
   or half of it beside the board. On a phone it is a fraction of its full size. It is
@@ -73,68 +71,34 @@ last one, or use the board.
 
 ## Look
 
-A modernist skeleton with a contemporary skin. The skeleton is function: a clear
-grid, one thing to look at per step, size and placement saying what matters, nothing
-that does no job. The skin is a quiet, warm, current look laid over that, the same in
-every lesson, so that the school looks like one place and its slides look made with
-care. What follows is our taste and a template to start from, not a set of laws: the
-person making a deck knows its lesson, and the lesson decides. Depart from it where the
-content asks, and know why.
+How slides look is yours to choose. Put it in a file called `STYLE.md` in your lessons
+folder, beside the courses: the colours and what each one means, the font, the sizes,
+what you like and what you avoid. Whoever makes a deck, person or model, follows it, so
+that every deck looks like it came from the same place. With no `STYLE.md`, choose a
+plain look that suits the lesson and keep to it through the deck.
 
-**White, and warm rather than cold.** White slides with near-black ink. Not cream or
-beige, which reads as a generated default the moment anyone sees it, and not
-blue-grey panels, which read as dry and official. Warmth comes from the accent
-colours, not the background.
+Whatever the look, these follow from how a class works:
 
-**Inter, in two weights, by default.** The class's slide frame provides Inter to every
-designed slide, on every device: `font-family: Inter, system-ui, sans-serif`. Regular
-for words, semibold or bold for the one thing that must stand out. Few sizes, each
-with a job. No serif display faces.
-
-**Bring what you use.** A slide is seen on phones, tablets and laptops of every kind,
-so it never relies on a font or anything else being installed there. Another font is
-fine where the content asks for it (code wants a monospace, a language may want its
-own script): put the font file in the lesson's folder and load it with `@font-face`
-from `/lesson-files/<course>/<file>`, or carry it in the slide as a `data:` address.
-Pictures, icons and fonts may be downloaded while the deck is made, from wherever is
-right for them; keep them in the lesson's folder and note where each came from and its
-licence. What a slide cannot do is fetch anything from the web while a class is on:
-everything it shows is in the lesson.
-
-**The house palette.** Colour encodes; it does not decorate. Within a lesson (and a
-course), one colour means one kind of thing on every slide: if demand is vermilion on
-slide 2, it is vermilion on slide 6.
-
-| Name | Colour | For |
-|---|---|---|
-| ink | `#111111` | words, and the lines that matter |
-| ink 2 | `#4a4d55` | labels and secondary words |
-| grey | `#8d939e` | axes, what was there before, what is not the point |
-| rule | `#c9ccd3` | grid lines, dividers, outlines of things in the background |
-| faint | `#eceef2` | the lightest fill: a tube, an area, a panel when one is needed |
-| object | `#5b616b` | a physical thing that is not the subject's colour (iron, a box) |
-| vermilion | `#c2410c` | the first kind of thing to tell apart |
-| teal | `#0f766e` | the second |
-| violet | `#7c3aed` | the third, or what the teacher is pointing out (a gap, a change) |
-| vermilion tint | `#fbe3d6` | a filled area of the vermilion thing |
-| teal tint | `#d6ece8` | a filled area of the teal thing |
-| violet tint | `#ebe2fd` | a filled area of the violet thing |
-
-Two or three accents are usually enough; a slide that needs more is usually trying to
-say too much. Every coloured thing also has a label, so nobody has to tell colours
-apart. The class page draws the teacher's marks in yellow and its pointer in blue over
-the slide, which is why neither is in the palette.
-
-**What we avoid,** because it is the look of a slide nobody chose: a small coloured
-line of capitals above a title, a rule under a heading, a subtitle that restates the
-title, several sizes and weights and colours of text on one slide, cards and borders
-round everything, gradients, glows.
-
-**Depth, where it explains.** A diagram may be drawn with some depth: the front and
-back of a coil wound round a tube, a shadow that shows what sits on what, a filled
-shape rather than an outline when it is a solid thing. Use it when it makes the
-structure easier to see, and only then: every realistic detail is one more thing that
-can be drawn wrong, so check it as carefully as a number.
+- **Colour encodes; it does not decorate.** Within a lesson (and a course), one colour
+  means one kind of thing on every slide: if demand is red on slide 2, it is red on
+  slide 6. Two or three accents are usually enough. Every coloured thing also has a
+  label, so nobody has to tell colours apart.
+- **Leave yellow and blue to the teacher.** The class page draws the teacher's marks in
+  yellow and its pointer in blue, over the slide.
+- **Inter is always there.** The class's slide frame provides it to every designed
+  slide, on every device: `font-family: Inter, system-ui, sans-serif`. It covers Latin
+  letters. Greek letters, and many arrows and maths signs, come from the device's own
+  font unless the slide brings one.
+- **Bring anything else you use.** A slide is seen on phones, tablets and laptops of
+  every kind, so it never relies on something being installed there, and it cannot
+  fetch anything from the web while a class is on. Put a font file in the lesson's
+  folder and load it with `@font-face` from `/lesson-files/<course>/<file>`, or carry
+  it in the slide as a `data:` address. Pictures and icons go in the lesson's folder
+  too. Note where each came from, and its licence.
+- **Depth, where it explains.** A diagram may be drawn with some depth (the front and
+  back of a coil, a filled shape for a solid thing) when that makes the structure
+  easier to see. Every realistic detail is one more thing that can be drawn wrong, so
+  check it as carefully as a number.
 
 ## Movement
 
@@ -177,5 +141,5 @@ step and told the words on it, but it teaches from what the deck says about it.
 ## Before a deck is used
 
 Look at every step, in both shapes and as small as a phone shows it. Then teach a few
-minutes of the lesson in the simulator and read what the teacher did. The skill in
-`.claude/skills/make-slides/` has the steps and the tools for both.
+minutes of the lesson in the simulator and read what the teacher did.
+`dev/slides/README.md` has the steps and the tools for both.

@@ -53,8 +53,9 @@ whole format.)
 
 ### Designed slides
 
-What makes a good slide for a live teacher, and how slides should look, is in
-`SLIDES.md`. How to make a deck and check it: `.claude/skills/make-slides/SKILL.md`.
+What makes a good slide for a live teacher is in `SLIDES.md`. How to make a deck and
+check it, step by step: `dev/slides/README.md`. How your slides should look can go in a
+`STYLE.md` of your own in the lessons folder, which whoever makes a deck will follow.
 
 A slide can be designed as a whole, as an HTML file beside the deck:
 
