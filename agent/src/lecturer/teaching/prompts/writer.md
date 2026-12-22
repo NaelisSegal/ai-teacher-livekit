@@ -333,7 +333,8 @@ Rules for the steps:
   The pointer goes to each curve as you name it.
 
   On a line of its own after a `say`: it belongs to that `say`, and happens as its
-  last sentence begins. This suits a `write` that follows the sentence introducing it.
+  last sentence begins, or, if there are steps inside that sentence, with the last of
+  them. This suits a `write` that follows the sentence introducing it.
 
       say: The energy stored is one half C V squared.
       write e: E = \tfrac{1}{2} C V^2
@@ -341,7 +342,8 @@ Rules for the steps:
   Use the brackets whenever the moment matters, and always for slides. Only steps that
   change what is shown at once can go inside a `say`: slide, step, show, mark, point,
   erase, write, note, image, sound. Everything else (a pause, a title, a poll) has a
-  line of its own.
+  line of its own. Square brackets in a `say` are only for steps: `[note: roughly]` puts
+  "roughly" on the board and is not heard. Say an aside in plain words.
 - An id is one short plain word of your choosing, new for each line on a page,
   written bare: `write g: ...`, `image coil: coil.svg`. No brackets round it. It can
   be left out when you will not need to mark, point at or erase the line. `\part{name}{...}`

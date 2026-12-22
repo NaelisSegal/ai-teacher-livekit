@@ -379,10 +379,11 @@ def stage_events(
                 f"slide {stage.slide} has {last} step{'s' if last != 1 else ''}, "
                 f"so there is no step {step.text}"
             )
-        to = {"next": at + 1, "back": at - 1}.get(step.text) or (
-            int(step.text) if step.text.isdecimal() else 1
-        )
-        to = min(max(to, 1), last)
+        if (step.text == "next" and at >= last) or (step.text == "back" and at <= 1):
+            raise ValueError(
+                f"slide {stage.slide} is at step {at} of {last}, so there is no step {step.text}"
+            )
+        to = {"next": at + 1, "back": at - 1}.get(step.text) or int(step.text)
         return [
             {"type": "slides.step", "at": to},
             *_step_sound(showing, to, forward=visible and to > at),

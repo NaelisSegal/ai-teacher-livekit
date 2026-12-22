@@ -41,7 +41,8 @@ Providers:
 
 The writer is shown a picture of each step of a designed slide the class sees, drawn
 once in a headless Chrome (`script/slide_pictures.py`). CH_WRITER_SEES=off for a
-writer model that cannot read pictures: it is then told only the slide's words.
+writer model that cannot read pictures: it is then told only the slide's words. The
+pictures stay in its conversation, up to CH_WRITER_PICTURES of them (60).
 
 CH_<JOB>_EXTRA is JSON laid over every request for that job, for anything a service
 has that is not general: CH_DECISIONS_EXTRA={"reasoning": {"enabled": false}}. A null
@@ -155,7 +156,11 @@ def limit(job: str, default: int | None = None) -> int | None:
 
     Nothing is limited unless whoever runs this sets CH_<JOB>_LIMIT.
     """
-    name = f"CH_{job.upper()}_LIMIT"
+    return whole_number(f"CH_{job.upper()}_LIMIT", default)
+
+
+def whole_number(name: str, default: int | None = None) -> int | None:
+    """A setting that is a count. Not set, it is `default`."""
     text = os.environ.get(name, "").strip()
     if not text:
         return default

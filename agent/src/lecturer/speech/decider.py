@@ -110,6 +110,12 @@ def utterances_from_steps(
             ]
             out.extend(said)
             last_say = said[-1] if said else last_say
+            if not said and step.inline:
+                # Only steps, and no words (a live writer's slip): they are done on
+                # their own, after what was said before and not during it.
+                board = [inner for _, inner in step.inline]
+                out.append(Utterance(board=board, source=source, pos=pos))
+                last_say = None
             # Each step written inside the words goes to the sentence its place is in.
             ends, found = [], 0
             for utt in said:
@@ -419,10 +425,14 @@ class VoiceDecider:
         while i < len(steps):
             step = steps[i]
             i += 1
-            if not readied and step.verb in ("slide", "step", "show"):
+            if not readied and step.verb in ("slide", "step", "show", "newslide"):
                 # Asking for a slide is asking for the class to see it: the lesson's
                 # deck is loaded and put on the stage first, if it is not there.
-                first = self._slides_first(step, scratch or self._events.stage)
+                try:
+                    first = self._slides_first(step, scratch or self._events.stage)
+                except ValueError as e:
+                    self._not_done(step, str(e))
+                    continue
                 if first:
                     steps[i - 1 : i - 1] = first
                     readied, i = True, i - 1
@@ -464,10 +474,8 @@ class VoiceDecider:
                         scratch.apply(ev)
                     out.extend(made)
                 except Exception as e:  # for example a deck that does not exist
-                    logger.warning("skipped %s: %s", step.verb, e)
-                    self._events.note("step_failed", verb=step.verb, error=str(e))
-                    if isinstance(e, ValueError):  # said in words the teacher can use
-                        self._tell("step.failed", Utterance(), verb=step.verb, why=str(e))
+                    # A ValueError is in words the teacher can use.
+                    self._not_done(step, str(e), tell=isinstance(e, ValueError))
                     continue
             else:
                 try:
@@ -489,16 +497,36 @@ class VoiceDecider:
                 maker.make(step.id, step.text, step.on)
         return out
 
+    def _not_done(self, step: Step, why: str, tell: bool = True) -> None:
+        """A step could not be done. The class goes on, and the teacher may be told."""
+        logger.warning("skipped %s: %s", step.verb, why)
+        self._events.note("step_failed", verb=step.verb, error=why)
+        if tell:
+            self._tell("step.failed", Utterance(), verb=step.verb, why=why)
+
     def _slides_first(self, step: Step, stage: Stage) -> list[Step]:
         """What has to be done before a step that needs the slides: loading the
-        lesson's deck, and putting the slides on the stage."""
+        lesson's deck, and putting the slides on the stage.
+
+        A slide made in class needs the deck too: it goes at the end of it. Made with
+        no deck loaded it would be a deck of its own, and the lesson's slides could
+        then not be reached. Raises ValueError if the step needs a deck that cannot be
+        loaded."""
         panes = [pane["source"] for row in stage.rows for pane in row]
         shows = step.verb == "show" and any(p["source"] == "slides" for r in step.rows for p in r)
         first: list[Step] = []
-        if stage.deck is None and self.deck and (shows or step.verb in ("slide", "step")):
+        if stage.deck is None and self.deck and (shows or step.verb != "show"):
             try:
                 load_deck(self.deck)
-            except Exception:  # said by the step itself: there are no slides
+            except Exception as e:
+                why = str(e) if isinstance(e, ValueError) else "its file could not be read"
+                why = f"the lesson's slides ({self.deck}) could not be loaded: {why}"
+                if step.verb in ("slide", "step"):
+                    raise ValueError(why) from e
+                # Showing the stage, or making a slide, can still be done without them.
+                logger.warning("%s", why)
+                self._events.note("step_failed", verb="slides", error=why)
+                self._tell("step.failed", Utterance(), verb="slides", why=why)
                 return []
             first.append(Step("slides", text=self.deck))
         if step.verb in ("slide", "step") and "slides" not in panes and (stage.deck or first):

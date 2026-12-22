@@ -42,8 +42,8 @@ The stage (what students look at) has more than the board:
     step: <number | next | back>   the slide showing goes to that step, or on or back one
     step: replay                   shows the change to the step it is at once more
     slide: new <title>             makes a new, empty slide at the end of the deck and
-                                   shows it (with no deck loaded, it is the first slide
-                                   of a new one). For a question that deserves a slide
+                                   shows it (in a lesson with no deck, it is the first
+                                   slide of a new one). For a question that deserves one
     write [id] @slide: <LaTeX>     adds to the slide's own body, under what is there.
     note [id] @slide: <text>       A note that begins with `- ` is a bullet. Pictures,
                                    graphs, tables and flowcharts can be added so too
@@ -125,7 +125,8 @@ something that is said, in one of two places:
   sound.
   (Nothing that makes the class wait, starts a new page, or needs a model.)
 - On a line of its own after a `say`: it belongs to that `say`, and happens as its
-  last sentence begins. So a `write` goes after the sentence that introduces it.
+  last sentence begins, or, if there are steps inside that sentence, with the last of
+  them. So a `write` goes after the sentence that introduces it.
 
 Steps before any `say` happen on their own, before anything is said.
 """
@@ -368,8 +369,10 @@ class StepParser:
             if ident or not rest:
                 raise self._fail("say takes text and no id")
             text, inline = self._inline(rest)
-            if not text:
+            if not text and (self.strict or not inline):
                 raise self._fail("say takes words: a step alone goes on a line of its own")
+            # (From a live writer, a `say` with steps and no words still has its steps
+            # done: what it asked for is clear, and the class is waiting to see it.)
             return Step("say", text=text, inline=inline, line_no=n)
 
         if verb in ("write", "note", *PICTURE_VERBS, *FIGURE_VERBS):

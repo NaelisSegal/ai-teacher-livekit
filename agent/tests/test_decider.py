@@ -4,11 +4,12 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
+import pytest
 from fakes import PretendVoice
 
 from lecturer.room.board import Board
 from lecturer.room.stage import Stage
-from lecturer.script.steps import parse_steps
+from lecturer.script.steps import StepError, StepParser, parse_steps
 from lecturer.speech.decider import (
     CUE_LEAD_MS,
     Utterance,
@@ -311,6 +312,59 @@ def test_a_voice_that_times_its_words_places_a_step_on_its_word() -> None:
     assert cue_ms(clip, clip.text, clip.text.index("full")) == 400 - CUE_LEAD_MS
 
 
+def _timed(text: str, spoken: str) -> Clip:
+    """A clip whose voice gave each of these words, a tenth of a second apart."""
+    clip = Clip(text)
+    for n, word in enumerate(spoken.split()):
+        clip.timed(word, n / 10)
+    return clip
+
+
+def test_a_number_said_as_a_word_is_not_taken_for_the_same_word_further_on() -> None:
+    text = "The price is 2 dollars for the first cone, and then, as you two said, it falls."
+    clip = _timed(text, text.replace("2", "two"))
+    # The number itself, and what comes after it, are each on their words.
+    assert clip.at_ms(text.index("2 dollars")) == 300
+    assert clip.at_ms(text.index("dollars")) == 400
+    assert clip.at_ms(text.index("as you")) == 1100
+    assert clip.at_ms(text.index("two said")) == 1300
+
+    # Nor for a part of another word: "ten" is in "often".
+    text = "It takes 10 minutes, and often it takes more."
+    clip = _timed(text, text.replace("10", "ten"))
+    assert clip.at_ms(text.index("often")) == 500
+
+
+def test_a_number_said_in_many_words_does_not_lose_the_place() -> None:
+    text = "It cost $1,250 in all, and that was too much."
+    clip = _timed(
+        text, "It cost one thousand two hundred and fifty dollars in all and that was too much"
+    )
+    assert clip.at_ms(text.index("$1,250")) == 200
+    assert clip.at_ms(text.index("in all")) == 900
+    assert clip.at_ms(text.index("too much")) == 1400
+
+
+def test_words_are_timed_however_the_voice_splits_or_writes_them() -> None:
+    text = "It\u2019s a well-known rule: don't stop."
+    clip = _timed(text, "it's a well known rule don\u2019t stop")
+    assert clip.at_ms(text.index("rule")) == 400 and clip.at_ms(text.index("stop")) == 600
+    clip = _timed(text, "It's a well-known rule: don't stop.")
+    assert clip.at_ms(text.index("rule")) == 300
+    # A word the voice gives no time for does not stop the rest being found.
+    clip = _timed(text, "it's well known rule")
+    assert clip.at_ms(text.index("rule")) == 300
+    # Written with no spaces: a voice times each character.
+    clip = _timed("\u4eca\u5929\u5f88\u597d", "\u4eca \u5929 \u5f88 \u597d")
+    assert clip.at_ms(2) == 200
+
+
+def test_when_the_place_is_lost_no_word_is_timed_wrongly() -> None:
+    text = "One two three four five six seven eight nine ten."
+    clip = _timed(text, "a b c d e f g eight nine ten")
+    assert clip.at_ms(0) is None  # the sentence then goes by its length
+
+
 def test_without_word_timings_a_step_is_placed_by_how_far_through_the_words_it_is() -> None:
     clip = SilentVoice().prepare("Ten words would take about four seconds to say aloud here.")
     half = cue_ms(clip, clip.text, len(clip.text) // 2)
@@ -339,6 +393,53 @@ async def test_the_lesson_s_deck_is_loaded_and_shown_when_a_slide_is_first_asked
         "slides.step",
         "heard",
     ]
+
+
+async def test_a_slide_made_first_goes_after_the_lesson_s_deck(monkeypatch: Any) -> None:
+    from pathlib import Path
+
+    lessons = Path(__file__).resolve().parents[2] / "dev" / "checks" / "lessons"
+    monkeypatch.setenv("CH_LESSONS_DIR", str(lessons))
+    decider, _, events = make("slide: new A question\nsay: A good question.")
+    decider.deck = "test/steps"
+    await run(decider)
+    for ev in events.sent:
+        if ev["type"].startswith(("slides.", "stage.")):
+            events.stage.apply(ev)
+    titles = [slide["title"] for slide in events.stage.deck["slides"]]  # type: ignore[index]
+    # The lesson's slides can still be reached, by the numbers the teacher was given.
+    assert titles == ["The pull", "How long is it in the coil?", "A question"]
+    assert events.stage.slide == 3
+    assert "stage.show" not in events.kinds()  # making a slide does not put it on the stage
+
+
+async def test_a_deck_that_cannot_be_loaded_is_said_and_why() -> None:
+    decider, _, events = make("slide: 1\nsay: Look.")
+    decider.deck = "test/not-there"
+    told: list[dict[str, Any]] = []
+    decider.listeners.append(lambda what, _, info: told.append({"what": what, **info}))
+    await run(decider)
+    failed = [t for t in told if t["what"] == "step.failed"]
+    why = "the lesson's slides (test/not-there) could not be loaded: its file could not be read"
+    assert failed == [{"what": "step.failed", "verb": "slide", "why": why}]
+
+    # A new slide does not need them: it is made, and the teacher still hears why.
+    told.clear()
+    decider.enqueue(*utterances_from_steps(parse_steps("slide: new A question"), "seg"))
+    await run(decider)
+    assert "slides.add" in events.kinds()
+    assert [(t["verb"], t["why"]) for t in told if t["what"] == "step.failed"] == [("slides", why)]
+
+
+def test_a_say_that_is_only_steps_does_them_after_what_was_said() -> None:
+    parser = StepParser(strict=False)
+    lines = ("say: That is demand.", "say: [slide: 2] [point: slide.supply]", "note n: seen")
+    steps = [step for line in lines if (step := parser.feed(line))]
+    said, alone = utterances_from_steps(steps, "seg")
+    assert said.text == "That is demand." and not said.board and not said.cues
+    assert not alone.text and [s.verb for s in alone.board] == ["slide", "point", "note"]
+    with pytest.raises(StepError, match="say takes words"):  # a script's author is told
+        parse_steps("say: [slide: 2]")
 
 
 async def test_a_voice_that_streams_word_timings_gives_them_to_the_clip() -> None:

@@ -86,14 +86,21 @@ def test_steps_go_on_back_and_to_a_number_and_each_slide_keeps_its_own() -> None
     stage = Stage()
     stage.apply({"type": "slides.load", "deck": deck})
     assert stage.seen == {}  # loaded, and not yet on the stage
-    run(stage, "show: slides | board", "step: next", "step: next", "step: next")
+    run(stage, "show: slides | board", "step: next", "step: next")
+    # Past the last step is an error that says so, like a slide that is not there.
+    with pytest.raises(ValueError, match="slide 1 is at step 3 of 3, so there is no step next"):
+        run(stage, "step: next")
     assert stage.step_at(1) == 3 and stage.seen == {1: 3}
     run(stage, "step: back")
     assert stage.step_at(1) == 2 and stage.seen == {1: 3}
-    run(stage, "step: replay", "slide: 2", "step: next")
+    run(stage, "step: replay", "slide: 2")
+    with pytest.raises(ValueError, match="no step next"):
+        run(stage, "step: next")
     assert stage.steps[1] == {"at": 2, "plays": 1}
     assert stage.step_at(2) == 1 and stage.seen == {1: 3, 2: 1}
-    run(stage, "slide: 1", "step: 1", "step: back", "step: replay")
+    run(stage, "slide: 1", "step: 1", "step: replay")
+    with pytest.raises(ValueError, match="at step 1 of 3, so there is no step back"):
+        run(stage, "step: back")
     assert stage.steps[1] == {"at": 1, "plays": 1}
     again = Stage.from_snapshot(json.loads(json.dumps(stage.snapshot())))
     assert again.steps == stage.steps and again.seen == stage.seen

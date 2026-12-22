@@ -13,9 +13,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 from livekit import rtc
@@ -23,6 +25,20 @@ from livekit.agents import tts
 from livekit.agents.types import USERDATA_TIMED_TRANSCRIPT
 
 logger = logging.getLogger("lecturer.voice")
+
+# Scripts written without spaces between words (Thai, Lao, Burmese, Khmer, Japanese,
+# Chinese): each character counts as a word, which is how voices time them.
+_UNSPACED = (
+    "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+)
+_WORD = re.compile(rf"[{_UNSPACED}]|[^\W_{_UNSPACED}]+(?:'[^\W_{_UNSPACED}]+)*")
+MOST_SKIPPED = 4  # words of the text a timed word may be ahead of the last one found
+
+
+def _words(text: str) -> list[tuple[str, int]]:
+    """The words of a text, without case or punctuation, and where each begins."""
+    text = text.replace("\u2019", "'")
+    return [(m[0].casefold(), m.start()) for m in _WORD.finditer(text)]
 
 
 @dataclass
@@ -36,7 +52,8 @@ class Clip:
     # timings, many do not): how many characters of the text come before the word, and
     # its moment in the audio, in ms. Filled in as the audio arrives.
     words: list[tuple[int, float]] = field(default_factory=list)
-    _matched: int = 0  # how far into the text the timed words have been found
+    _next: int = 0  # the word of the text that the next timed word should be
+    _unplaced: int = 0  # timed words since the last one that was found in the text
     _frames: asyncio.Queue[rtc.AudioFrame | None] = field(default_factory=asyncio.Queue)
     _done: asyncio.Event = field(default_factory=asyncio.Event)
     _task: asyncio.Task[None] | None = None
@@ -58,17 +75,38 @@ class Clip:
             self._task.cancel()
 
     def timed(self, word: str, start: object) -> None:
-        """The voice says when a word begins (seconds into the audio). Words are
-        matched to the text in order, loosely: a voice may give them without their
-        punctuation, or split differently from how they were written."""
-        bare = word.strip().strip(".,;:!?\"'()").casefold()
-        if not bare or not isinstance(start, int | float):
+        """The voice says when a word begins (seconds into the audio).
+
+        Words are matched to the text in order, whole words only. A voice may give a
+        word as it says it, not as it was written ("two" for "2"), and then it is not
+        in the text at that place. It must not be taken for the same word further on:
+        what is shown there would come seconds early. So a word is looked for only a
+        little ahead, by one word more than have gone unfound since the last match.
+        What is said for a number written in figures may be many words, so those are
+        not counted: the next word is looked for just after the number. If the place is lost, no more words are timed, and the rest of the sentence
+        goes by its length."""
+        said = [w for w, _ in _words(word)]
+        if not said or not isinstance(start, int | float):
             return
-        found = self.text.casefold().find(bare, self._matched)
-        if found < 0:
-            return
-        self.words.append((found, float(start) * 1000))
-        self._matched = found + len(bare)
+        number = self._next  # past the number written here, if there is one
+        while number < len(self._written) and any(c.isdigit() for c in self._written[number][0]):
+            number += 1
+        for at in range(self._next, number + min(self._unplaced + 1, MOST_SKIPPED) + 1):
+            here = self._written[at : at + len(said)]
+            if [w for w, _ in here] == said:
+                self.words.append((here[0][1], float(start) * 1000))
+                self._next, self._unplaced = at + len(said), 0
+                return
+        if number == self._next:
+            self._unplaced += 1
+        elif not self.words or self.words[-1][0] < self._written[self._next][1]:
+            # The first word that is not in the text, where a number comes next: it is
+            # the number, as it is said.
+            self.words.append((self._written[self._next][1], float(start) * 1000))
+
+    @cached_property
+    def _written(self) -> list[tuple[str, int]]:
+        return _words(self.text)
 
     def at_ms(self, chars: int) -> float | None:
         """The moment in the audio when the words after the first `chars` characters

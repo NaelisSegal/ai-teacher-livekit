@@ -497,9 +497,7 @@ async def test_the_writer_sees_a_designed_slide_once_for_each_step(monkeypatch: 
 
 
 def test_old_pictures_leave_the_conversation_rarely_and_several_at_once(monkeypatch: Any) -> None:
-    from lecturer.teaching import teacher as teaching
-
-    monkeypatch.setattr(teaching, "MOST_PICTURES", 4)
+    monkeypatch.setenv("CH_WRITER_PICTURES", "4")
     teacher, _, _ = make([])
     picture = {"type": "image_url", "image_url": {"url": "data:"}}
     for n in range(4):
@@ -514,6 +512,29 @@ def test_old_pictures_leave_the_conversation_rarely_and_several_at_once(monkeypa
     assert [msg["content"] for msg in teacher._messages[:6:2]] == ["up", "up", "up"]
     assert isinstance(teacher._messages[6]["content"], list)
     assert len(changed) == 3 and all(isinstance(was, list) for _, was in changed)
+
+
+def test_one_picture_kept_is_only_the_newest(monkeypatch: Any) -> None:
+    monkeypatch.setenv("CH_WRITER_PICTURES", "1")
+    teacher, _, _ = make([])
+    picture = {"type": "image_url", "image_url": {"url": "data:"}}
+    content = [{"type": "text", "text": "Slide 1:"}, picture, {"type": "text", "text": "up"}]
+    teacher._messages.append({"role": "user", "content": content})
+    assert teacher._forget_pictures(0) == []  # the newest stays while nothing new comes
+    assert len(teacher._forget_pictures(1)) == 1
+    assert teacher._messages[0]["content"] == "up"
+
+
+async def test_a_say_that_is_only_a_step_still_does_the_step() -> None:
+    teacher, writer, decider = make(
+        [
+            ["at: 1", "say: Here is a line.", "write a: x = 1", "say: [mark: box a]", "pause: 1"],
+            ["say: On we go.", "end:"],
+        ]
+    )
+    await run(teacher, decider)
+    assert [line.marks for line in teacher._events.board.lines if line.id == "a"] == [{"": "box"}]
+    assert "could not be read" not in str(writer.shown[1])
 
 
 async def test_the_writer_is_told_when_a_step_inside_its_words_could_not_be_done() -> None:

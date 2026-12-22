@@ -70,6 +70,7 @@ from ..script.media import VideoRef, video_ref, videos_in
 from ..script.slide_pictures import Pictures
 from ..script.slide_pictures import make as make_slide_pictures
 from ..script.steps import Step, StepError, StepParser
+from ..settings import whole_number
 from ..speech.decider import Utterance, VoiceDecider, utterances_from_steps
 from .links import describe_video
 from .overseer import reports_text
@@ -103,8 +104,8 @@ NO_WRITER = (
 )
 STARTERS = ("say", "pause", "title", "clear")  # steps that begin a new utterance
 MAX_SAYS = 8  # a turn is cut off after this many `say` lines, to stay quick to change
-# Pictures of slides kept in the conversation with the writer. (A request may hold 100
-# pictures at most, for some models.)
+# Pictures of slides kept in the conversation with the writer, unless CH_WRITER_PICTURES
+# says. (A request may hold 100 pictures at most, for some models.)
 MOST_PICTURES = 60
 
 
@@ -290,6 +291,8 @@ class Teacher:
         self._deck_pictures: Pictures | None = None
         self._picture_retry = 0.0
         self._sees = os.environ.get("CH_WRITER_SEES", "").strip().lower() not in ("off", "0", "no")
+        most = whole_number("CH_WRITER_PICTURES", MOST_PICTURES)
+        self._most_pictures = MOST_PICTURES if most is None else most
         self._parser = StepParser(strict=False)
         self._buffer: list[Step] = []  # steps read and not yet given to the voice
         self._buffer_snapshot = copy.deepcopy(self._parser)
@@ -874,6 +877,10 @@ class Teacher:
         taken out at every change of slide, that was most of what a class with
         slides cost. So nothing is taken out until there are many, and then the older
         half goes at once, which costs one such storing.
+
+        That is right for a service that stores what it was sent before and charges
+        little to read it again. With one that does not, every picture kept is paid
+        for, or read, again at each turn: CH_WRITER_PICTURES=1 keeps only the newest.
         """
 
         def pictures(msg: dict[str, Any]) -> int:
@@ -881,11 +888,11 @@ class Teacher:
             return sum(1 for part in parts if part.get("type") != "text")
 
         count = sum(pictures(msg) for msg in self._messages)
-        if count + coming <= MOST_PICTURES:
+        if count + coming <= self._most_pictures:
             return []
         changed = []
         for msg in self._messages:
-            if count + coming <= MOST_PICTURES // 2:
+            if count + coming <= self._most_pictures // 2:
                 break
             if pictures(msg):
                 count -= pictures(msg)
